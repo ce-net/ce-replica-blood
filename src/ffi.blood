@@ -1,0 +1,35 @@
+namespace ce_replica.ffi
+
+// Clean C-ABI exports (`cer_*`) for drop-in staticlib / cdylib linking from Rust or C.
+// Every export is pure, fail-closed, allocation-free, and delegates directly to the
+// canonical Blood core modules with zero duplicated logic.
+
+/// Update EWMA latency (ms) with fixed-point `alpha_bps` (`0..=10_000`, clamped fail-closed).
+@export("cer_update_ewma_ms")
+pub fn cer_update_ewma_ms(prev_ms: u32, sample_ms: u32, alpha_bps: u32) -> u32 {
+    ce_replica.router.update_ewma_ms(prev_ms, sample_ms, alpha_bps)
+}
+
+/// Compute floor-conservative uptime in basis points (`0..=10_000`; `0` when `total_samples == 0`).
+@export("cer_uptime_bps")
+pub fn cer_uptime_bps(up_samples: u64, total_samples: u64) -> u32 {
+    ce_replica.telemetry.uptime_bps(up_samples, total_samples)
+}
+
+/// Returns `1` iff node admission metrics pass all floors (`verdict_code` in `0..=1`,
+/// `free_mem_mb >= 1024`, `free_disk_gb >= 10`); `0` otherwise.
+@export("cer_node_admitted")
+pub fn cer_node_admitted(verdict_code: u8, free_mem_mb: u64, free_disk_gb: u64) -> u8 {
+    if ce_replica.autostart.is_admitted_metrics(verdict_code, free_mem_mb, free_disk_gb) {
+        1u8
+    } else {
+        0u8
+    }
+}
+
+/// Compute composite replica routing score from EWMA latency (ms), error rate (bps),
+/// and consecutive failure count (lower is better).
+@export("cer_composite_score")
+pub fn cer_composite_score(ewma_ms: u32, err_bps: u32, consecutive_fails: u32) -> u64 {
+    ce_replica.router.score_metrics(ewma_ms, err_bps, consecutive_fails)
+}

@@ -1,0 +1,155 @@
+namespace ce_replica.telemetry
+
+/// Basis-points denominator (`100.00% = 10_000 bps`).
+pub const UPTIME_BPS_SCALE: u64 = 10000
+
+/// Errors returned when decoding telemetry records.
+@derive(Copy, Eq)
+pub enum TelemetryError {
+    MalformedJson
+}
+
+/// Structured outage and recovery interval record for a `ce://` replica.
+@derive(Eq, std.Json)
+pub struct DowntimeRecord {
+    pub app_uri: str
+    pub node_id: str
+    pub started_at_s: u64
+    pub recovered_at_s: u64
+    pub duration_s: u64
+    pub reason: str
+    pub auto_recovered: bool
+}
+
+/// Structured latency and error-rate benchmark summary for a replica.
+@derive(Eq, std.Json)
+pub struct BenchmarkRecord {
+    pub app_uri: str
+    pub node_id: str
+    pub samples: u32
+    pub ewma_ms: u32
+    pub p50_ms: u32
+    pub p95_ms: u32
+    pub p99_ms: u32
+    pub err_bps: u32
+    pub measured_at_s: u64
+}
+
+/// Structured telemetry log entry for an Always-Start-On-Call activation.
+@derive(Eq, std.Json)
+pub struct AutostartRecord {
+    pub app_uri: str
+    pub target_node: str
+    pub rollback_target: str
+    pub trigger_reason: str
+    pub cold_start_ms: u32
+    pub recovered: bool
+    pub issued_at_s: u64
+}
+
+/// Compute floor-conservative availability in basis points (`0..=10_000`).
+///
+/// Fail-closed & overflow-safe:
+/// - `total_samples == 0` returns `0` (zero samples = zero proven uptime),
+/// - `up_samples >= total_samples` clamps to `10_000`,
+/// - never rounds partial availability up to `10_000` (e.g., `9999/10000 -> 9999`),
+/// - avoids `u64` overflow even for astronomical sample counts near `std.u64.MAX`.
+pub fn uptime_bps(up_samples: u64, total_samples: u64) -> u32 {
+    if total_samples == 0u64 {
+        return 0u32
+    }
+    if up_samples >= total_samples {
+        return 10000u32
+    }
+    let max_safe = std.u64.MAX / UPTIME_BPS_SCALE
+    if up_samples <= max_safe {
+        return ((up_samples * UPTIME_BPS_SCALE) / total_samples).to_u32()
+    }
+    let denom = total_samples / UPTIME_BPS_SCALE
+    if denom == 0u64 {
+        return 10000u32
+    }
+    let bps = up_samples / denom
+    if bps >= UPTIME_BPS_SCALE {
+        9999u32
+    } else {
+        bps.to_u32()
+    }
+}
+
+/// Construct a `DowntimeRecord` with non-negative `duration_s` (`0` on clock skew).
+pub fn downtime_record(
+    app_uri: str,
+    node_id: str,
+    started_at_s: u64,
+    recovered_at_s: u64,
+    reason: str,
+    auto_recovered: bool,
+) -> DowntimeRecord {
+    let dur = if recovered_at_s >= started_at_s {
+        recovered_at_s - started_at_s
+    } else {
+        0u64
+    }
+    DowntimeRecord {
+        app_uri: app_uri.clone()
+        node_id: node_id.clone()
+        started_at_s: started_at_s
+        recovered_at_s: recovered_at_s
+        duration_s: dur
+        reason: reason.clone()
+        auto_recovered: auto_recovered
+    }
+}
+
+/// Construct an `AutostartRecord` directly from a verified `ColdStartReceipt`.
+pub fn autostart_record_from_receipt(
+    receipt: ce_replica.autostart.ColdStartReceipt,
+    trigger_reason: str,
+) -> AutostartRecord {
+    AutostartRecord {
+        app_uri: receipt.app_uri.clone()
+        target_node: receipt.target_node.clone()
+        rollback_target: receipt.rollback_target.clone()
+        trigger_reason: trigger_reason.clone()
+        cold_start_ms: receipt.cold_start_ms
+        recovered: receipt.recovered
+        issued_at_s: receipt.issued_at_s
+    }
+}
+
+/// Encode a `DowntimeRecord` as JSON.
+pub fn encode_downtime(rec: DowntimeRecord) -> str {
+    std.json.encode(rec)
+}
+
+/// Decode a `DowntimeRecord` from JSON.
+pub fn decode_downtime(raw: str) -> DowntimeRecord fails { TelemetryError } {
+    std.json.decode<DowntimeRecord>(raw) catch {
+        std.json.Bad { .. } => fail .MalformedJson
+    }
+}
+
+/// Encode a `BenchmarkRecord` as JSON.
+pub fn encode_benchmark(rec: BenchmarkRecord) -> str {
+    std.json.encode(rec)
+}
+
+/// Decode a `BenchmarkRecord` from JSON.
+pub fn decode_benchmark(raw: str) -> BenchmarkRecord fails { TelemetryError } {
+    std.json.decode<BenchmarkRecord>(raw) catch {
+        std.json.Bad { .. } => fail .MalformedJson
+    }
+}
+
+/// Encode an `AutostartRecord` as JSON.
+pub fn encode_autostart(rec: AutostartRecord) -> str {
+    std.json.encode(rec)
+}
+
+/// Decode an `AutostartRecord` from JSON.
+pub fn decode_autostart(raw: str) -> AutostartRecord fails { TelemetryError } {
+    std.json.decode<AutostartRecord>(raw) catch {
+        std.json.Bad { .. } => fail .MalformedJson
+    }
+}

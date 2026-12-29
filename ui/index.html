@@ -1,0 +1,1218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#090909">
+  <title>ce://replicas — Pure Blood Multi-Replica EWMA Router &amp; Always-Start Observatory</title>
+  <meta name="description" content="cell:ce.replica@1.0.0 — Zero-capability Pure Blood v0.0.23 multi-replica EWMA router, circuit breaker, and Always-Start-On-Call observatory on CE-Net.">
+  <style>
+    :root {
+      --ink-void: #090909;
+      --ink-plate: #10100f;
+      --ink-plate-raised: #171614;
+      --ink-rule: #262522;
+      --ink-rule-strong: #3d3a35;
+      --ink-bone: #e3e1dd;
+      --ink-bone-dim: #b6b1a9;
+      --ink-note: #aaaaaa;
+      --ink-accent: #ff4258;
+      --ink-crimson: #ff4258;
+      --ink-amber: #f5a524;
+      --ink-jade: #9bd16b;
+      --ink-on-accent: #090909;
+
+      --font-display: "Helvetica Neue", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-editorial: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+      --font-mono: "SF Mono", ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+
+      --ease-press: cubic-bezier(0.22, 1, 0.36, 1);
+      --max-w: 1320px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      border-radius: 0;
+    }
+
+    html {
+      background: var(--ink-void);
+      color: var(--ink-bone);
+      font-family: var(--font-display);
+      font-size: 15px;
+      line-height: 1.5;
+      scroll-behavior: smooth;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    body {
+      margin: 0;
+      background:
+        linear-gradient(rgba(227, 225, 221, 0.025) 1px, transparent 1px) 0 0 / 36px 36px,
+        linear-gradient(90deg, rgba(227, 225, 221, 0.025) 1px, transparent 1px) 0 0 / 36px 36px,
+        var(--ink-void);
+      color: var(--ink-bone);
+      overflow-x: hidden;
+      position: relative;
+    }
+
+    /* Subtle archival paper press grain overlay */
+    body::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 90;
+      opacity: 0.045;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+    }
+
+    a {
+      color: var(--ink-bone);
+      text-decoration-thickness: 1px;
+      text-underline-offset: 0.22em;
+    }
+    a:hover { color: #ffffff; }
+    :focus-visible { outline: 2px solid var(--ink-amber); outline-offset: 3px; }
+
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .editorial { font-family: var(--font-editorial); }
+
+    /* Signature wet-ink stamped plates (4 distinct SVG turbulence seeds) */
+    .stamp {
+      position: relative;
+      display: inline-block;
+      isolation: isolate;
+      z-index: 1;
+      color: var(--ink-on-accent);
+      background: transparent;
+      font-weight: 800;
+      padding: 0 0.16ch;
+      margin: 0 0.14ch;
+      letter-spacing: -0.02em;
+      --stamp-fill: var(--ink-crimson);
+    }
+    .stamp::before {
+      content: "";
+      position: absolute;
+      inset: 0.14em -0.26ch;
+      z-index: -1;
+      background: var(--stamp-fill);
+      filter: url(#stamp-ink-1);
+    }
+    .stamp-2::before { filter: url(#stamp-ink-2); }
+    .stamp-3::before { filter: url(#stamp-ink-3); }
+    .stamp-4::before { filter: url(#stamp-ink-4); }
+    .stamp-amber { --stamp-fill: var(--ink-amber); }
+    .stamp-jade { --stamp-fill: var(--ink-jade); }
+
+    /* Hero framing with 4-corner telemetry metadata */
+    .hero {
+      position: relative;
+      border-bottom: 1px solid var(--ink-rule-strong);
+      background: var(--ink-void);
+      min-height: 460px;
+      padding: 20px clamp(16px, 4vw, 44px) 34px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 28px;
+    }
+    .corner-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--ink-note);
+    }
+    .corner-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      border: 1px solid var(--ink-rule-strong);
+      background: var(--ink-plate);
+      padding: 5px 10px;
+    }
+    .corner-tag strong { color: var(--ink-bone); font-weight: 700; }
+    .dot {
+      width: 7px;
+      height: 7px;
+      display: inline-block;
+      background: var(--ink-jade);
+    }
+    .dot-crimson { background: var(--ink-crimson); }
+    .dot-amber { background: var(--ink-amber); }
+
+    .hero-center {
+      max-width: var(--max-w);
+      width: 100%;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.65fr);
+      gap: 28px;
+      align-items: end;
+    }
+    .hero h1 {
+      margin: 0 0 14px;
+      font-size: clamp(2.15rem, 4.7vw, 4.1rem);
+      line-height: 1.02;
+      letter-spacing: -0.035em;
+      font-weight: 800;
+      color: var(--ink-bone);
+    }
+    .hero-lede {
+      margin: 0;
+      max-width: 68ch;
+      font-family: var(--font-editorial);
+      font-size: clamp(1.02rem, 1.4vw, 1.2rem);
+      color: var(--ink-bone-dim);
+      line-height: 1.55;
+    }
+    .hero-lede em { color: var(--ink-bone); font-style: italic; }
+
+    /* Mechanical printing-drum rolling telemetry strip */
+    .drum-box {
+      border: 1px solid var(--ink-rule-strong);
+      background: var(--ink-plate);
+      padding: 14px 16px;
+      position: relative;
+    }
+    .drum-label {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--ink-note);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .drum-window {
+      height: 62px;
+      overflow: hidden;
+      position: relative;
+      mask-image: linear-gradient(to bottom, transparent, black 18% 82%, transparent);
+      -webkit-mask-image: linear-gradient(to bottom, transparent, black 18% 82%, transparent);
+    }
+    .drum-track {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      animation: drum-roll 14s var(--ease-press) infinite;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-bone);
+    }
+    .drum-line {
+      height: 22px;
+      line-height: 22px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .drum-line .k { color: var(--ink-amber); }
+    .drum-line .v { color: var(--ink-jade); }
+    .drum-line .r { color: var(--ink-crimson); }
+
+    @keyframes drum-roll {
+      0%, 18% { transform: translateY(0); }
+      25%, 43% { transform: translateY(-28px); }
+      50%, 68% { transform: translateY(-56px); }
+      75%, 93% { transform: translateY(-84px); }
+      100% { transform: translateY(0); }
+    }
+
+    /* Main Observatory layout */
+    .wrap {
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 26px clamp(14px, 3vw, 32px) 64px;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+    .kpi {
+      position: relative;
+      background: var(--ink-plate);
+      border: 1px solid var(--ink-rule-strong);
+      padding: 14px 16px;
+    }
+    .kpi::before {
+      content: "";
+      position: absolute;
+      top: -1px;
+      left: -1px;
+      width: 10px;
+      height: 10px;
+      border-top: 2px solid var(--ink-crimson);
+      border-left: 2px solid var(--ink-crimson);
+    }
+    .kpi-label {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.13em;
+      text-transform: uppercase;
+      color: var(--ink-note);
+    }
+    .kpi-val {
+      font-family: var(--font-mono);
+      font-size: 1.75rem;
+      font-weight: 700;
+      margin: 6px 0 2px;
+      color: var(--ink-bone);
+      line-height: 1.1;
+    }
+    .kpi-sub {
+      font-family: var(--font-editorial);
+      font-style: italic;
+      font-size: 12.5px;
+      color: var(--ink-note);
+    }
+
+    .plate {
+      position: relative;
+      background: var(--ink-plate);
+      border: 1px solid var(--ink-rule-strong);
+      padding: 18px 20px;
+      margin-bottom: 20px;
+    }
+    .plate::before, .plate::after {
+      content: "";
+      position: absolute;
+      width: 11px;
+      height: 11px;
+      pointer-events: none;
+    }
+    .plate::before {
+      top: -1px;
+      left: -1px;
+      border-top: 2px solid var(--ink-amber);
+      border-left: 2px solid var(--ink-amber);
+    }
+    .plate::after {
+      right: -1px;
+      bottom: -1px;
+      border-right: 2px solid var(--ink-amber);
+      border-bottom: 2px solid var(--ink-amber);
+    }
+
+    .plate-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      border-bottom: 1px solid var(--ink-rule);
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+    }
+    .plate-title {
+      margin: 0;
+      font-size: 1.1rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      font-family: var(--font-mono);
+    }
+    .plate-note {
+      font-family: var(--font-editorial);
+      font-style: italic;
+      color: var(--ink-note);
+      font-size: 13px;
+      margin: 3px 0 0;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .btn {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      padding: 8px 13px;
+      border: 1px solid var(--ink-rule-strong);
+      background: var(--ink-plate-raised);
+      color: var(--ink-bone);
+      cursor: pointer;
+      transition: background 140ms var(--ease-press), border-color 140ms var(--ease-press), color 140ms var(--ease-press);
+    }
+    .btn:hover { border-color: var(--ink-bone); background: #201f1c; }
+    .btn-crimson {
+      background: var(--ink-crimson);
+      border-color: var(--ink-crimson);
+      color: var(--ink-on-accent);
+    }
+    .btn-crimson:hover { background: #ff5b6e; border-color: #ff5b6e; color: var(--ink-on-accent); }
+    .btn-amber {
+      background: var(--ink-amber);
+      border-color: var(--ink-amber);
+      color: var(--ink-on-accent);
+    }
+    .btn-amber:hover { background: #ffb845; border-color: #ffb845; color: var(--ink-on-accent); }
+    .btn-jade {
+      border-color: var(--ink-jade);
+      color: var(--ink-jade);
+    }
+    .btn-jade:hover { background: var(--ink-jade); color: var(--ink-on-accent); }
+    .btn-sm { padding: 4px 8px; font-size: 10px; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.75fr);
+      gap: 16px;
+    }
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--ink-rule);
+      vertical-align: middle;
+    }
+    th {
+      font-size: 10px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--ink-note);
+      background: #0d0d0c;
+    }
+    tr.is-selected td {
+      background: rgba(155, 209, 107, 0.08);
+    }
+    tr.is-quarantined td {
+      background: rgba(255, 66, 88, 0.08);
+      color: var(--ink-note);
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      border: 1px solid transparent;
+    }
+    .badge-ok { color: var(--ink-jade); border-color: var(--ink-jade); background: rgba(155, 209, 107, 0.1); }
+    .badge-warn { color: var(--ink-amber); border-color: var(--ink-amber); background: rgba(245, 165, 36, 0.1); }
+    .badge-bad { color: var(--ink-crimson); border-color: var(--ink-crimson); background: rgba(255, 66, 88, 0.12); }
+    .badge-best { background: var(--ink-jade); color: var(--ink-on-accent); border-color: var(--ink-jade); }
+
+    /* Telemetry console & timeline */
+    .console {
+      background: #070707;
+      border: 1px solid var(--ink-rule);
+      padding: 13px 14px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: var(--ink-bone);
+      overflow-x: auto;
+      max-height: 310px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .log-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+    .log-item {
+      border-left: 2px solid var(--ink-rule-strong);
+      padding: 5px 10px;
+      background: #0b0b0a;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+    .log-item.ok { border-left-color: var(--ink-jade); }
+    .log-item.warn { border-left-color: var(--ink-amber); }
+    .log-item.bad { border-left-color: var(--ink-crimson); }
+
+    /* SLA progress track */
+    .sla-track {
+      height: 10px;
+      width: 100%;
+      background: #171614;
+      border: 1px solid var(--ink-rule-strong);
+      margin-top: 8px;
+      position: relative;
+    }
+    .sla-fill {
+      height: 100%;
+      background: var(--ink-jade);
+      transition: width 240ms var(--ease-press);
+    }
+
+    /* Hang-indented Blood code showcase with editorial marginalia */
+    .code-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .code-tab {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 6px 11px;
+      border: 1px solid var(--ink-rule-strong);
+      background: var(--ink-void);
+      color: var(--ink-note);
+      cursor: pointer;
+    }
+    .code-tab.active {
+      background: var(--ink-bone);
+      color: var(--ink-void);
+      border-color: var(--ink-bone);
+      font-weight: 700;
+    }
+    .code-plate {
+      background: #070707;
+      border: 1px solid var(--ink-rule-strong);
+      padding: 16px 18px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.65;
+      overflow-x: auto;
+    }
+    .code-line {
+      padding-left: 2ch;
+      text-indent: -2ch;
+      margin: 0;
+      color: var(--ink-bone);
+    }
+    .code-line .kw { color: var(--ink-crimson); font-weight: 700; }
+    .code-line .ty { color: var(--ink-amber); }
+    .code-line .fn { color: var(--ink-jade); }
+    .code-line .lit { color: #d6c29f; }
+    .source-note {
+      font-family: var(--font-editorial);
+      font-style: italic;
+      color: var(--ink-note);
+      margin-left: 1.2ch;
+      transition: color 140ms ease;
+    }
+    .code-line:hover .source-note { color: #ffffff; }
+
+    /* Mesh navigation footer */
+    .mesh-bar {
+      border-top: 1px solid var(--ink-rule-strong);
+      background: var(--ink-plate);
+      padding: 16px clamp(14px, 3vw, 32px);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+    .mesh-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .mesh-pill {
+      border: 1px solid var(--ink-rule-strong);
+      background: var(--ink-void);
+      padding: 5px 10px;
+      color: var(--ink-bone);
+      text-decoration: none;
+    }
+    .mesh-pill:hover {
+      border-color: var(--ink-amber);
+      color: var(--ink-amber);
+    }
+    .mesh-pill.current {
+      background: var(--ink-crimson);
+      border-color: var(--ink-crimson);
+      color: var(--ink-on-accent);
+      font-weight: 700;
+    }
+
+    @media (max-width: 960px) {
+      .hero-center, .grid-2 { grid-template-columns: 1fr; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 540px) {
+      .kpi-grid { grid-template-columns: 1fr; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation: none !important;
+        transition: none !important;
+      }
+      .stamp::before { filter: none !important; }
+      .drum-window { mask-image: none; -webkit-mask-image: none; height: auto; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Signature Bloodlang multi-seed wet-ink SVG displacement filters -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <filter id="ink-edge" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.025 0.0325" numOctaves="2" seed="3" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="1.9" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="stamp-ink-1" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="7" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="stamp-ink-2" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="19" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="stamp-ink-3" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="31" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="stamp-ink-4" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="43" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+  </svg>
+
+  <header class="hero">
+    <div class="corner-row">
+      <span class="corner-tag"><span class="dot"></span> <strong>ce://replicas</strong> · cell:ce.replica@1.0.0</span>
+      <span class="corner-tag">BLOOD <strong>v0.0.23</strong> · <strong>caps: []</strong> · FFI <strong>cer_*</strong></span>
+    </div>
+
+    <div class="hero-center">
+      <div>
+        <h1>
+          Zero-Stall <span class="stamp">EWMA</span> Routing.<br>
+          Instant <span class="stamp stamp-2 stamp-amber">QUARANTINE</span>.<br>
+          <span class="stamp stamp-3 stamp-jade">ALWAYS-START</span> On Call.
+        </h1>
+        <p class="hero-lede">
+          Pure Blood <code>v0.0.23</code> kernel (<code>ce_replica</code>, <em>zero ambient capabilities</em>)
+          scoring healthy mesh replicas by deterministic fixed-point EWMA latency and error basis points,
+          quarantining sleeping or dead peers with capped exponential backoff, and auto-starting cold replicas
+          on the lowest-load admitted server with an atomic rollback receipt.
+        </p>
+      </div>
+
+      <aside class="drum-box" aria-label="Live Kernel Invariants">
+        <div class="drum-label">
+          <span>KERNEL PLATE // INVARIANTS</span>
+          <span style="color:var(--ink-jade)">VM VERIFIED</span>
+        </div>
+        <div class="drum-window">
+          <div class="drum-track">
+            <div class="drum-line"><span class="k">EWMA</span> (sample*a + prev*(10000-a) + 5000) / 10000 <span class="v">O(1)</span></div>
+            <div class="drum-line"><span class="r">BREAKER</span> fails &gt;= threshold -&gt; backoff &lt;= 300s <span class="v">FAIL-CLOSED</span></div>
+            <div class="drum-line"><span class="k">ADMIT</span> verdict != 2 &amp;&amp; mem &gt;= 1024M &amp;&amp; disk &gt;= 10G <span class="v">MIN LOAD</span></div>
+            <div class="drum-line"><span class="k">FFI</span> cer_update_ewma_ms · cer_uptime_bps · cer_node_admitted <span class="v">C-ABI</span></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="corner-row">
+      <span class="corner-tag">FLOORS: <strong>RAM &gt;= 1024 MiB</strong> · <strong>DISK &gt;= 10 GiB</strong> · <strong>VERDICT != 2</strong></span>
+      <span class="corner-tag">TRANSPORT: <strong>PQC ce-scale</strong> · <strong>ZERO :7780 LEAKS</strong></span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- Live KPI Strip -->
+    <section class="kpi-grid" aria-label="Live Router Telemetry">
+      <div class="kpi">
+        <div class="kpi-label">Active Route Target</div>
+        <div class="kpi-val" id="kpi-best">debian</div>
+        <div class="kpi-sub" id="kpi-best-sub">score 110 · 11 ms EWMA · 0 bps err</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Healthy Replicas</div>
+        <div class="kpi-val" id="kpi-healthy">3 / 3</div>
+        <div class="kpi-sub" id="kpi-quarantined">0 quarantined · app ce://foreman</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Always-Start Target</div>
+        <div class="kpi-val" id="kpi-autostart">foreman-ops-1</div>
+        <div class="kpi-sub" id="kpi-autostart-sub">load 0.38 · 24.5 GiB RAM · 180 GiB disk</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Measured Uptime (bps)</div>
+        <div class="kpi-val" id="kpi-uptime">10000 bps</div>
+        <div class="kpi-sub" id="kpi-uptime-sub">100.00% floor-conservative · 0 rollbacks</div>
+        <div class="sla-track"><div class="sla-fill" id="sla-fill" style="width:100%"></div></div>
+      </div>
+    </section>
+
+    <!-- Interactive Multi-Replica Router & Chaos Stop-and-Auto-Recover Drill -->
+    <section class="plate" aria-labelledby="sim-heading">
+      <div class="plate-head">
+        <div>
+          <h2 class="plate-title" id="sim-heading">01 // Multi-Replica EWMA Router &amp; Chaos Auto-Recover Drill</h2>
+          <p class="plate-note">
+            Mirrors exact integer arithmetic from <code>src/router.blood</code>, <code>src/autostart.blood</code>, and <code>src/telemetry.blood</code>.
+          </p>
+        </div>
+        <div class="actions">
+          <button class="btn btn-crimson" id="btn-chaos" type="button">Run Full Chaos Drill</button>
+          <button class="btn btn-amber" id="btn-autostart" type="button">Trigger Plan Autostart</button>
+          <button class="btn btn-jade" id="btn-warm" type="button">Send Warm Probe</button>
+          <button class="btn" id="btn-reset" type="button">Reset Mesh</button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Node</th>
+                <th>EWMA</th>
+                <th>Err (bps)</th>
+                <th>Fails</th>
+                <th>Score</th>
+                <th>State</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="replica-tbody"></tbody>
+          </table>
+        </div>
+
+        <div>
+          <div class="mono" style="font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-note);margin-bottom:8px;">
+            Live Event Timeline (Exact Blood State Transitions)
+          </div>
+          <ul class="log-list" id="event-log"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Always-Start-On-Call Admission Pool & Live JSON Receipts -->
+    <section class="plate" aria-labelledby="admit-heading">
+      <div class="plate-head">
+        <div>
+          <h2 class="plate-title" id="admit-heading">02 // Always-Start-On-Call Admission Matrix &amp; JSON Receipts</h2>
+          <p class="plate-note">
+            Skips <code>verdict_code == 2</code> (Full), <code>free_mem_mb &lt; 1024</code>, and <code>free_disk_gb &lt; 10</code>; picks lowest <code>load_x100</code> with atomic rollback target.
+          </p>
+        </div>
+        <div class="actions">
+          <span class="badge badge-ok" id="admit-pill">3 ADMITTED · 3 REJECTED</span>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Candidate Node</th>
+                <th>Verdict</th>
+                <th>Free RAM</th>
+                <th>Free Disk</th>
+                <th>Load x100</th>
+                <th>Gate</th>
+                <th>Toggle</th>
+              </tr>
+            </thead>
+            <tbody id="admission-tbody"></tbody>
+          </table>
+        </div>
+
+        <div>
+          <div class="mono" style="font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-note);margin-bottom:8px;">
+            Verifiable @derive(Eq, std.Json) Receipt &amp; Telemetry Output
+          </div>
+          <pre class="console" id="receipt-console"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Hang-Indented Pure Blood Code Plate with Editorial Marginalia -->
+    <section class="plate" aria-labelledby="code-heading">
+      <div class="plate-head">
+        <div>
+          <h2 class="plate-title" id="code-heading">03 // Pure Blood v0.0.23 Kernel &amp; C-ABI FFI Surface</h2>
+          <p class="plate-note">
+            Zero ambient capabilities (<code>caps: []</code>) · hang-indented source with editorial marginalia.
+          </p>
+        </div>
+        <div class="actions">
+          <span class="mono" style="font-size:11px;color:var(--ink-jade);">blood test --engine vm · blood check · blood lint</span>
+        </div>
+      </div>
+
+      <div class="code-tabs" role="tablist">
+        <button class="code-tab active" data-tab="router" type="button">src/router.blood</button>
+        <button class="code-tab" data-tab="autostart" type="button">src/autostart.blood</button>
+        <button class="code-tab" data-tab="telemetry" type="button">src/telemetry.blood</button>
+        <button class="code-tab" data-tab="ffi" type="button">src/ffi.blood + bindings/ce_replica.rs</button>
+      </div>
+
+      <div class="code-plate" id="code-view"></div>
+    </section>
+  </main>
+
+  <footer class="mesh-bar">
+    <div class="mesh-links">
+      <a class="mesh-pill current" href="ce://replicas">ce://replicas</a>
+      <a class="mesh-pill" href="ce://devices">ce://devices</a>
+      <a class="mesh-pill" href="ce://foreman">ce://foreman</a>
+      <a class="mesh-pill" href="ce://fleet-scale">ce://fleet-scale</a>
+      <a class="mesh-pill" href="ce://market">ce://market</a>
+      <a class="mesh-pill" href="ce://trana">ce://trana</a>
+    </div>
+    <div style="color:var(--ink-note);">
+      <span class="stamp stamp-4">MIT</span> cell:ce.replica@1.0.0 · open natively via <code>ce-open ce://replicas</code>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const APP_URI = "ce://foreman";
+      const BPS_SCALE = 10000;
+      const ALPHA_BPS = 3000;
+      const FAIL_THRESHOLD = 3;
+      const BASE_QUARANTINE_S = 60;
+      const MAX_QUARANTINE_S = 300;
+      const ROLLBACK_TARGET = "snap-foreman-20261229-r0";
+      const MAX_COLD_START_MS = 3000;
+
+      let nowS = 1735434000;
+      let upSamples = 9999;
+      let totalSamples = 10000;
+      let rollbacks = 0;
+
+      function ewmaBlend(prev, sample, alphaBps) {
+        const a = Math.min(Math.max(0, alphaBps), BPS_SCALE);
+        const inv = BPS_SCALE - a;
+        return Math.floor((sample * a + prev * inv + 5000) / BPS_SCALE);
+      }
+
+      function updateEwmaMs(prevMs, sampleMs, alphaBps) {
+        return prevMs === 0 ? sampleMs : ewmaBlend(prevMs, sampleMs, alphaBps);
+      }
+
+      function compositeScore(r) {
+        const err = Math.min(r.err_bps, BPS_SCALE);
+        return r.ewma_ms * 10 + err + r.consecutive_fails * 250;
+      }
+
+      function isRoutable(r) {
+        return r.node_id.length > 0 &&
+          r.app_uri === APP_URI &&
+          r.healthy &&
+          r.quarantined_until_s <= nowS &&
+          r.err_bps < BPS_SCALE;
+      }
+
+      function selectBestReplica(list) {
+        let best = null;
+        for (const r of list) {
+          if (!isRoutable(r)) continue;
+          if (!best) { best = r; continue; }
+          const sc = compositeScore(r), sb = compositeScore(best);
+          if (sc < sb || (sc === sb && (r.ewma_ms < best.ewma_ms ||
+            (r.ewma_ms === best.ewma_ms && r.node_id < best.node_id)))) {
+            best = r;
+          }
+        }
+        return best;
+      }
+
+      function isAdmitted(n) {
+        return n.node_id.length > 0 && n.verdict_code <= 1 && n.free_mem_mb >= 1024 && n.free_disk_gb >= 10;
+      }
+
+      function pickBestAdmitted(list) {
+        let best = null;
+        for (const n of list) {
+          if (!isAdmitted(n)) continue;
+          if (!best) { best = n; continue; }
+          if (n.load_x100 < best.load_x100 ||
+            (n.load_x100 === best.load_x100 && (n.verdict_code < best.verdict_code ||
+            (n.verdict_code === best.verdict_code && (n.free_mem_mb > best.free_mem_mb ||
+            (n.free_mem_mb === best.free_mem_mb && n.node_id < best.node_id)))))) {
+            best = n;
+          }
+        }
+        return best;
+      }
+
+      function uptimeBps(up, total) {
+        if (total === 0) return 0;
+        if (up >= total) return 10000;
+        return Math.floor((up * 10000) / total);
+      }
+
+      function initialReplicas() {
+        return [
+          { node_id: "debian", app_uri: APP_URI, ewma_ms: 11, err_bps: 0, consecutive_fails: 0, quarantined_until_s: 0, healthy: true },
+          { node_id: "foreman-ops-1", app_uri: APP_URI, ewma_ms: 19, err_bps: 0, consecutive_fails: 0, quarantined_until_s: 0, healthy: true },
+          { node_id: "leif-desk", app_uri: APP_URI, ewma_ms: 28, err_bps: 0, consecutive_fails: 0, quarantined_until_s: 0, healthy: true }
+        ];
+      }
+
+      function initialCandidates() {
+        return [
+          { node_id: "macbook", verdict_code: 2, free_mem_mb: 16384, free_disk_gb: 250, load_x100: 15 },
+          { node_id: "tiny-edge", verdict_code: 0, free_mem_mb: 512, free_disk_gb: 80, load_x100: 5 },
+          { node_id: "tight-disk", verdict_code: 0, free_mem_mb: 8192, free_disk_gb: 7, load_x100: 10 },
+          { node_id: "debian", verdict_code: 1, free_mem_mb: 4096, free_disk_gb: 42, load_x100: 210 },
+          { node_id: "foreman-ops-1", verdict_code: 0, free_mem_mb: 24576, free_disk_gb: 180, load_x100: 38 },
+          { node_id: "leif-desk", verdict_code: 0, free_mem_mb: 8192, free_disk_gb: 95, load_x100: 92 }
+        ];
+      }
+
+      let replicas = initialReplicas();
+      let candidates = initialCandidates();
+      let lastArtifact = {
+        benchmark_record: {
+          app_uri: APP_URI,
+          node_id: "debian",
+          samples: 250,
+          ewma_ms: 11,
+          p50_ms: 10,
+          p95_ms: 18,
+          p99_ms: 24,
+          err_bps: 0,
+          measured_at_s: nowS
+        }
+      };
+
+      const logEl = document.getElementById("event-log");
+      function pushLog(kind, text) {
+        const li = document.createElement("li");
+        li.className = "log-item " + kind;
+        li.textContent = "[t+" + (nowS - 1735434000) + "s] " + text;
+        logEl.prepend(li);
+        while (logEl.children.length > 24) logEl.removeChild(logEl.lastChild);
+      }
+
+      function recordFailureOn(idx) {
+        nowS += 1;
+        totalSamples += 1;
+        const r = replicas[idx];
+        r.consecutive_fails += 1;
+        r.err_bps = ewmaBlend(r.err_bps, BPS_SCALE, ALPHA_BPS);
+        if (r.consecutive_fails >= FAIL_THRESHOLD) {
+          const shift = Math.min(r.consecutive_fails - FAIL_THRESHOLD, 4);
+          const win = Math.min(BASE_QUARANTINE_S * (1 << shift), MAX_QUARANTINE_S);
+          r.healthy = false;
+          r.quarantined_until_s = nowS + win;
+          pushLog("bad", "CIRCUIT TRIP: " + r.node_id + " quarantined for " + win + "s (fails=" + r.consecutive_fails + ", err=" + r.err_bps + " bps)");
+        } else {
+          pushLog("warn", "FAILURE #" + r.consecutive_fails + " on " + r.node_id + " -> err_bps=" + r.err_bps + ", score=" + compositeScore(r));
+        }
+        render();
+      }
+
+      function recordSuccessOn(idx, sampleMs) {
+        nowS += 1;
+        upSamples += 1;
+        totalSamples += 1;
+        const r = replicas[idx];
+        r.ewma_ms = updateEwmaMs(r.ewma_ms, sampleMs, ALPHA_BPS);
+        r.err_bps = ewmaBlend(r.err_bps, 0, ALPHA_BPS);
+        r.consecutive_fails = 0;
+        r.quarantined_until_s = 0;
+        r.healthy = true;
+        pushLog("ok", "PROBE OK: " + r.node_id + " (" + sampleMs + "ms) -> ewma=" + r.ewma_ms + "ms, err=" + r.err_bps + " bps");
+        render();
+      }
+
+      function runAutostart() {
+        const current = selectBestReplica(replicas);
+        if (current) {
+          pushLog("warn", "plan_autostart -> Err(.HealthyReplicaExists): " + current.node_id + " is already serving " + APP_URI);
+          lastArtifact = { error: "HealthyReplicaExists", active_replica: current.node_id, app_uri: APP_URI };
+          render();
+          return;
+        }
+        const picked = pickBestAdmitted(candidates);
+        if (!picked) {
+          pushLog("bad", "plan_autostart -> Err(.NoAdmittedNode): all candidates failed admission floors");
+          lastArtifact = { error: "NoAdmittedNode", app_uri: APP_URI };
+          render();
+          return;
+        }
+        const outageStart = nowS;
+        const plan = {
+          target_node: picked.node_id,
+          app_uri: APP_URI,
+          rollback_target: ROLLBACK_TARGET,
+          max_cold_start_ms: MAX_COLD_START_MS
+        };
+        nowS += 1;
+        const coldMs = 380 + (picked.load_x100 % 90);
+        const receipt = {
+          app_uri: plan.app_uri,
+          target_node: plan.target_node,
+          rollback_target: plan.rollback_target,
+          cold_start_ms: coldMs,
+          recovered: coldMs <= plan.max_cold_start_ms,
+          issued_at_s: nowS
+        };
+        const targetIdx = replicas.findIndex(r => r.node_id === picked.node_id);
+        const restored = {
+          node_id: picked.node_id,
+          app_uri: APP_URI,
+          ewma_ms: coldMs,
+          err_bps: 0,
+          consecutive_fails: 0,
+          quarantined_until_s: 0,
+          healthy: true
+        };
+        if (targetIdx >= 0) replicas[targetIdx] = restored;
+        else replicas.push(restored);
+
+        upSamples += 1;
+        totalSamples += 1;
+        const downtime = {
+          app_uri: APP_URI,
+          node_id: picked.node_id,
+          started_at_s: outageStart,
+          recovered_at_s: nowS,
+          duration_s: nowS - outageStart,
+          reason: "all_replicas_quarantined",
+          auto_recovered: true
+        };
+        const autostartRecord = {
+          app_uri: receipt.app_uri,
+          target_node: receipt.target_node,
+          rollback_target: receipt.rollback_target,
+          trigger_reason: "zero_healthy_replicas",
+          cold_start_ms: receipt.cold_start_ms,
+          recovered: receipt.recovered,
+          issued_at_s: receipt.issued_at_s
+        };
+        lastArtifact = { autostart_plan: plan, cold_start_receipt: receipt, downtime_record: downtime, autostart_record: autostartRecord };
+        pushLog("ok", "ALWAYS-START RECOVERED: cold-started " + picked.node_id + " in " + coldMs + "ms (rollback=" + ROLLBACK_TARGET + ")");
+        render();
+      }
+
+      function runFullChaosDrill() {
+        replicas = initialReplicas();
+        pushLog("warn", "CHAOS DRILL STARTED: injecting cascading failures across all 3 replicas...");
+        for (let idx = 0; idx < replicas.length; idx++) {
+          for (let k = 0; k < FAIL_THRESHOLD; k++) {
+            recordFailureOn(idx);
+          }
+        }
+        pushLog("bad", "TOTAL OUTAGE: healthy_replica_count == 0 -> select_best_replica() == .None");
+        runAutostart();
+        const recoveredIdx = replicas.findIndex(r => r.healthy);
+        if (recoveredIdx >= 0) {
+          recordSuccessOn(recoveredIdx, 18);
+          recordSuccessOn(recoveredIdx, 14);
+        }
+      }
+
+      function render() {
+        const best = selectBestReplica(replicas);
+        const healthyCount = replicas.filter(isRoutable).length;
+        const qCount = replicas.filter(r => !r.healthy || r.quarantined_until_s > nowS).length;
+        const admitBest = pickBestAdmitted(candidates);
+        const admitCount = candidates.filter(isAdmitted).length;
+        const bps = uptimeBps(upSamples, totalSamples);
+
+        document.getElementById("kpi-best").textContent = best ? best.node_id : ".None";
+        document.getElementById("kpi-best").style.color = best ? "var(--ink-jade)" : "var(--ink-crimson)";
+        document.getElementById("kpi-best-sub").textContent = best
+          ? "score " + compositeScore(best) + " · " + best.ewma_ms + " ms EWMA · " + best.err_bps + " bps err"
+          : "0 healthy replicas -> ready for plan_autostart()";
+
+        document.getElementById("kpi-healthy").textContent = healthyCount + " / " + replicas.length;
+        document.getElementById("kpi-quarantined").textContent = qCount + " quarantined · app " + APP_URI;
+
+        document.getElementById("kpi-autostart").textContent = admitBest ? admitBest.node_id : ".None";
+        document.getElementById("kpi-autostart-sub").textContent = admitBest
+          ? "load " + (admitBest.load_x100 / 100).toFixed(2) + " · " + admitBest.free_mem_mb + " MiB RAM · " + admitBest.free_disk_gb + " GiB disk"
+          : "No candidate meets admission floors";
+
+        document.getElementById("kpi-uptime").textContent = bps + " bps";
+        document.getElementById("kpi-uptime-sub").textContent = (bps / 100).toFixed(2) + "% (" + upSamples + "/" + totalSamples + ") · " + rollbacks + " rollbacks";
+        document.getElementById("sla-fill").style.width = (bps / 100) + "%";
+
+        const rtbody = document.getElementById("replica-tbody");
+        rtbody.innerHTML = "";
+        replicas.forEach((r, idx) => {
+          const routable = isRoutable(r);
+          const isBest = best && best.node_id === r.node_id;
+          const tr = document.createElement("tr");
+          if (isBest) tr.className = "is-selected";
+          else if (!routable) tr.className = "is-quarantined";
+
+          const stateHtml = isBest
+            ? '<span class="badge badge-best">PRIMARY</span>'
+            : routable
+              ? (r.consecutive_fails > 0 ? '<span class="badge badge-warn">DEGRADED</span>' : '<span class="badge badge-ok">HEALTHY</span>')
+              : '<span class="badge badge-bad">QUARANTINED</span>';
+
+          tr.innerHTML =
+            '<td><strong>' + r.node_id + '</strong></td>' +
+            '<td>' + r.ewma_ms + ' ms</td>' +
+            '<td>' + r.err_bps + '</td>' +
+            '<td>' + r.consecutive_fails + '</td>' +
+            '<td>' + compositeScore(r) + '</td>' +
+            '<td>' + stateHtml + '</td>' +
+            '<td style="white-space:nowrap;">' +
+              '<button class="btn btn-sm" data-fail="' + idx + '" type="button">Fail</button> ' +
+              '<button class="btn btn-sm btn-jade" data-ok="' + idx + '" type="button">Probe</button>' +
+            '</td>';
+          rtbody.appendChild(tr);
+        });
+
+        rtbody.querySelectorAll("[data-fail]").forEach(b =>
+          b.addEventListener("click", () => recordFailureOn(Number(b.getAttribute("data-fail"))))
+        );
+        rtbody.querySelectorAll("[data-ok]").forEach(b =>
+          b.addEventListener("click", () => recordSuccessOn(Number(b.getAttribute("data-ok")), 12 + Math.floor(Math.random() * 14)))
+        );
+
+        document.getElementById("admit-pill").textContent = admitCount + " ADMITTED · " + (candidates.length - admitCount) + " REJECTED";
+        const atbody = document.getElementById("admission-tbody");
+        atbody.innerHTML = "";
+        candidates.forEach((n, idx) => {
+          const ok = isAdmitted(n);
+          const isPick = admitBest && admitBest.node_id === n.node_id;
+          const tr = document.createElement("tr");
+          if (isPick) tr.className = "is-selected";
+          else if (!ok) tr.className = "is-quarantined";
+
+          const vLabel = n.verdict_code === 0 ? "0 ADMITTED" : n.verdict_code === 1 ? "1 CAUTION" : "2 FULL";
+          let gateBadge = '<span class="badge badge-ok">ELIGIBLE</span>';
+          if (isPick) gateBadge = '<span class="badge badge-best">BEST TARGET</span>';
+          else if (n.verdict_code >= 2) gateBadge = '<span class="badge badge-bad">SKIP: FULL</span>';
+          else if (n.free_mem_mb < 1024) gateBadge = '<span class="badge badge-bad">SKIP: RAM</span>';
+          else if (n.free_disk_gb < 10) gateBadge = '<span class="badge badge-bad">SKIP: DISK</span>';
+
+          tr.innerHTML =
+            '<td><strong>' + n.node_id + '</strong></td>' +
+            '<td>' + vLabel + '</td>' +
+            '<td>' + n.free_mem_mb + ' MiB</td>' +
+            '<td>' + n.free_disk_gb + ' GiB</td>' +
+            '<td>' + n.load_x100 + '</td>' +
+            '<td>' + gateBadge + '</td>' +
+            '<td><button class="btn btn-sm" data-cycle="' + idx + '" type="button">Verdict</button></td>';
+          atbody.appendChild(tr);
+        });
+
+        atbody.querySelectorAll("[data-cycle]").forEach(b =>
+          b.addEventListener("click", () => {
+            const c = candidates[Number(b.getAttribute("data-cycle"))];
+            c.verdict_code = (c.verdict_code + 1) % 3;
+            pushLog("warn", "ADMISSION UPDATE: " + c.node_id + " verdict_code -> " + c.verdict_code);
+            render();
+          })
+        );
+
+        document.getElementById("receipt-console").textContent = JSON.stringify(lastArtifact, null, 2);
+      }
+
+      const CODE_SNIPPETS = {
+        router: [
+          ['<span class="kw">pub fn</span> <span class="fn">update_ewma_ms</span>(prev_ms: <span class="ty">u32</span>, sample_ms: <span class="ty">u32</span>, alpha_bps: <span class="ty">u32</span>) -&gt; <span class="ty">u32</span> {', 'Pure integer EWMA; zero floats'],
+          ['  <span class="kw">if</span> prev_ms == <span class="lit">0u32</span> { <span class="kw">return</span> sample_ms }', 'Cold-start sample directly seeds EWMA'],
+          ['  ewma_blend(prev_ms, sample_ms, alpha_bps)', 'Clamps alpha_bps to 0..=10000 in u64'],
+          ['}', ''],
+          ['<span class="kw">pub fn</span> <span class="fn">select_best_replica</span>(replicas: [<span class="ty">ReplicaNode</span>], app_uri: <span class="ty">str</span>, now_s: <span class="ty">u64</span>) -&gt; <span class="ty">Option</span>&lt;<span class="ty">ReplicaNode</span>&gt; {', 'Fail-closed O(N) scan'],
+          ['  <span class="kw">for</span> i <span class="kw">in</span> 0..replicas.len() {', 'Skips quarantined, unhealthy, &amp; 100% error peers'],
+          ['    <span class="kw">if</span> !is_routable(replicas[i], app_uri, now_s) { <span class="kw">continue</span> }', 'Enforces exact app_uri isolation'],
+          ['    <span class="kw">if</span> !has_best || is_better_replica(replicas[i], replicas[best_idx]) { best_idx = i; has_best = <span class="lit">true</span> }', 'Composite EWMA + err_bps + tie-break'],
+          ['  }', ''],
+          ['  <span class="kw">if</span> has_best { .Some(replicas[best_idx].clone()) } <span class="kw">else</span> { .None }', '.None triggers Always-Start-On-Call']
+        ],
+        autostart: [
+          ['<span class="kw">pub fn</span> <span class="fn">is_admitted_metrics</span>(verdict_code: <span class="ty">u8</span>, free_mem_mb: <span class="ty">u64</span>, free_disk_gb: <span class="ty">u64</span>) -&gt; <span class="ty">bool</span> {', 'Strict fail-closed resource floors'],
+          ['  <span class="kw">if</span> verdict_code == VERDICT_FULL || verdict_code &gt; VERDICT_CAUTION { <span class="kw">return false</span> }', 'Rejects Full (2) and unknown codes'],
+          ['  <span class="kw">if</span> free_mem_mb &lt; MIN_FREE_MEM_MB || free_disk_gb &lt; MIN_FREE_DISK_GB { <span class="kw">return false</span> }', 'Enforces &gt;= 1024 MiB RAM &amp; &gt;= 10 GiB disk'],
+          ['  <span class="lit">true</span>', ''],
+          ['}', ''],
+          ['<span class="kw">pub fn</span> <span class="fn">plan_autostart</span>(...) -&gt; <span class="ty">AutostartPlan</span> <span class="kw">fails</span> { <span class="ty">AutostartError</span> } {', 'Runs strictly when 0 healthy replicas exist'],
+          ['  <span class="kw">if</span> ce_replica.router.select_best_replica(replicas, app_uri, now_s).is_some() { <span class="kw">fail</span> .HealthyReplicaExists }', 'Never cold-starts over a live healthy peer'],
+          ['  <span class="kw">let</span> .Some(target) = pick_best_admitted_node(candidates) <span class="kw">else</span> { <span class="kw">fail</span> .NoAdmittedNode }', 'Lowest load_x100 wins deterministically'],
+          ['  <span class="ty">AutostartPlan</span> { target_node: target.node_id.clone(), app_uri, rollback_target, max_cold_start_ms }', 'Carries atomic rollback target']
+        ],
+        telemetry: [
+          ['<span class="kw">@derive</span>(Eq, std.Json) <span class="kw">pub struct</span> <span class="ty">DowntimeRecord</span> { app_uri, node_id, started_at_s, recovered_at_s, duration_s, reason, auto_recovered }', 'Clock-skew safe duration'],
+          ['<span class="kw">@derive</span>(Eq, std.Json) <span class="kw">pub struct</span> <span class="ty">BenchmarkRecord</span> { app_uri, node_id, samples, ewma_ms, p50_ms, p95_ms, p99_ms, err_bps, measured_at_s }', 'Typed latency &amp; error percentiles'],
+          ['<span class="kw">@derive</span>(Eq, std.Json) <span class="kw">pub struct</span> <span class="ty">AutostartRecord</span> { app_uri, target_node, rollback_target, trigger_reason, cold_start_ms, recovered, issued_at_s }', 'Auditable cold-start receipt trail'],
+          ['<span class="kw">pub fn</span> <span class="fn">uptime_bps</span>(up_samples: <span class="ty">u64</span>, total_samples: <span class="ty">u64</span>) -&gt; <span class="ty">u32</span> {', 'Floor-conservative, u64.MAX overflow-safe'],
+          ['  <span class="kw">if</span> total_samples == <span class="lit">0u64</span> { <span class="kw">return</span> <span class="lit">0u32</span> }', 'Zero samples = 0 bps (fail-closed)'],
+          ['  <span class="kw">if</span> up_samples &gt;= total_samples { <span class="kw">return</span> <span class="lit">10000u32</span> }', 'Clamps at 100.00%; never rounds 99.99% up']
+        ],
+        ffi: [
+          ['<span class="kw">@export</span>(<span class="lit">"cer_update_ewma_ms"</span>) <span class="kw">pub fn</span> <span class="fn">cer_update_ewma_ms</span>(prev_ms: <span class="ty">u32</span>, sample_ms: <span class="ty">u32</span>, alpha_bps: <span class="ty">u32</span>) -&gt; <span class="ty">u32</span>', 'Zero-alloc C-ABI EWMA export'],
+          ['<span class="kw">@export</span>(<span class="lit">"cer_uptime_bps"</span>) <span class="kw">pub fn</span> <span class="fn">cer_uptime_bps</span>(up_samples: <span class="ty">u64</span>, total_samples: <span class="ty">u64</span>) -&gt; <span class="ty">u32</span>', 'Zero-alloc C-ABI uptime export'],
+          ['<span class="kw">@export</span>(<span class="lit">"cer_node_admitted"</span>) <span class="kw">pub fn</span> <span class="fn">cer_node_admitted</span>(verdict_code: <span class="ty">u8</span>, free_mem_mb: <span class="ty">u64</span>, free_disk_gb: <span class="ty">u64</span>) -&gt; <span class="ty">u8</span>', 'Fast admission floor predicate'],
+          ['<span class="kw">@export</span>(<span class="lit">"cer_composite_score"</span>) <span class="kw">pub fn</span> <span class="fn">cer_composite_score</span>(ewma_ms: <span class="ty">u32</span>, err_bps: <span class="ty">u32</span>, consecutive_fails: <span class="ty">u32</span>) -&gt; <span class="ty">u64</span>', 'Composite EWMA+error rank'],
+          ['<span class="kw">#[link(name = "ce_replica", kind = "static")]</span> <span class="kw">unsafe extern</span> <span class="lit">"C"</span> { ... }', 'Drop-in Rust bindings in bindings/ce_replica.rs']
+        ]
+      };
+
+      function renderCode(tab) {
+        const view = document.getElementById("code-view");
+        view.innerHTML = CODE_SNIPPETS[tab].map(([code, note]) =>
+          '<p class="code-line">' + code + (note ? '<span class="source-note">// ' + note + '</span>' : '') + '</p>'
+        ).join("");
+      }
+
+      document.querySelectorAll(".code-tab").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".code-tab").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          renderCode(btn.getAttribute("data-tab"));
+        });
+      });
+
+      document.getElementById("btn-chaos").addEventListener("click", runFullChaosDrill);
+      document.getElementById("btn-autostart").addEventListener("click", runAutostart);
+      document.getElementById("btn-warm").addEventListener("click", () => {
+        const best = selectBestReplica(replicas);
+        const idx = best ? replicas.findIndex(r => r.node_id === best.node_id) : 0;
+        recordSuccessOn(idx >= 0 ? idx : 0, 11 + Math.floor(Math.random() * 8));
+      });
+      document.getElementById("btn-reset").addEventListener("click", () => {
+        nowS = 1735434000;
+        upSamples = 9999;
+        totalSamples = 10000;
+        replicas = initialReplicas();
+        candidates = initialCandidates();
+        logEl.innerHTML = "";
+        pushLog("ok", "MESH RESET: 3 healthy replicas online for " + APP_URI);
+        render();
+      });
+
+      renderCode("router");
+      pushLog("ok", "OBSERVATORY READY: cell:ce.replica@1.0.0 loaded (caps: [], 3 healthy replicas)");
+      render();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,243 @@
+namespace ce_replica.autostart
+
+/// Admission verdict code: node is clear and ready for new workloads.
+pub const VERDICT_ADMITTED: u8 = 0
+
+/// Admission verdict code: node is under moderate load but still eligible if above floors.
+pub const VERDICT_CAUTION: u8 = 1
+
+/// Admission verdict code: node is full / over capacity and must be skipped fail-closed.
+pub const VERDICT_FULL: u8 = 2
+
+/// Minimum free RAM required (in MiB) to admit a cold-start replica.
+pub const MIN_FREE_MEM_MB: u64 = 1024
+
+/// Minimum free disk space required (in GiB) to admit a cold-start replica.
+pub const MIN_FREE_DISK_GB: u64 = 10
+
+/// Default cold-start SLA budget in milliseconds.
+pub const DEFAULT_MAX_COLD_START_MS: u32 = 3000
+
+/// Errors returned by `plan_autostart` and JSON envelope decoders.
+@derive(Copy, Eq)
+pub enum AutostartError {
+    EmptyAppUri
+    EmptyRollbackTarget
+    InvalidColdStartBudget
+    HealthyReplicaExists
+    NoAdmittedNode
+    MalformedJson
+}
+
+/// Admission snapshot for a candidate fleet node.
+@derive(Eq, std.Json)
+pub struct NodeAdmission {
+    pub node_id: str
+    pub verdict_code: u8
+    pub free_mem_mb: u64
+    pub free_disk_gb: u64
+    pub load_x100: u64
+}
+
+/// Deterministic Always-Start-On-Call placement plan with an atomic rollback target.
+@derive(Eq, std.Json)
+pub struct AutostartPlan {
+    pub target_node: str
+    pub app_uri: str
+    pub rollback_target: str
+    pub max_cold_start_ms: u32
+}
+
+/// Signed/auditable receipt emitted after attempting a cold start from an `AutostartPlan`.
+@derive(Eq, std.Json)
+pub struct ColdStartReceipt {
+    pub app_uri: str
+    pub target_node: str
+    pub rollback_target: str
+    pub cold_start_ms: u32
+    pub recovered: bool
+    pub issued_at_s: u64
+}
+
+priv fn str_lt(a: str, b: str) -> bool {
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..min_len {
+        let ba = a.byte(i)
+        let bb = b.byte(i)
+        if ba != bb {
+            return ba < bb
+        }
+    }
+    a.len() < b.len()
+}
+
+/// Pure scalar admission check (fail-closed):
+/// requires `verdict_code != VERDICT_FULL` (strictly `0` or `1`),
+/// `free_mem_mb >= 1024`, and `free_disk_gb >= 10`.
+pub fn is_admitted_metrics(verdict_code: u8, free_mem_mb: u64, free_disk_gb: u64) -> bool {
+    if verdict_code == VERDICT_FULL || verdict_code > VERDICT_CAUTION {
+        return false
+    }
+    if free_mem_mb < MIN_FREE_MEM_MB {
+        return false
+    }
+    if free_disk_gb < MIN_FREE_DISK_GB {
+        return false
+    }
+    true
+}
+
+/// Returns `true` iff `node` passes all admission floors and has a non-empty `node_id`.
+pub fn is_node_admitted(node: NodeAdmission) -> bool {
+    if node.node_id.is_empty() {
+        return false
+    }
+    is_admitted_metrics(node.verdict_code, node.free_mem_mb, node.free_disk_gb)
+}
+
+priv fn is_better_candidate(cand: NodeAdmission, best: NodeAdmission) -> bool {
+    if cand.load_x100 != best.load_x100 {
+        return cand.load_x100 < best.load_x100
+    }
+    if cand.verdict_code != best.verdict_code {
+        return cand.verdict_code < best.verdict_code
+    }
+    if cand.free_mem_mb != best.free_mem_mb {
+        return cand.free_mem_mb > best.free_mem_mb
+    }
+    if cand.free_disk_gb != best.free_disk_gb {
+        return cand.free_disk_gb > best.free_disk_gb
+    }
+    str_lt(cand.node_id, best.node_id)
+}
+
+/// Deterministically select the best admitted node (`verdict_code != 2`, `free_mem_mb >= 1024`,
+/// `free_disk_gb >= 10`, lowest `load_x100`, with deterministic tie-breaking).
+pub fn pick_best_admitted_node(nodes: [NodeAdmission]) -> Option<NodeAdmission> {
+    let has_best = false
+    let best_idx: u64 = 0
+    for i in 0..nodes.len() {
+        if !is_node_admitted(nodes[i]) {
+            continue
+        }
+        if !has_best || is_better_candidate(nodes[i], nodes[best_idx]) {
+            best_idx = i
+            has_best = true
+        }
+    }
+    if has_best {
+        .Some(nodes[best_idx].clone())
+    } else {
+        .None
+    }
+}
+
+/// Plan an Always-Start-On-Call cold start when `0` healthy replicas exist for `app_uri`.
+///
+/// Fails closed if:
+/// - `app_uri` or `rollback_target` is empty,
+/// - `max_cold_start_ms == 0`,
+/// - at least one healthy non-quarantined replica already exists (`HealthyReplicaExists`), or
+/// - no candidate satisfies the admission floors (`NoAdmittedNode`).
+pub fn plan_autostart(
+    replicas: [ce_replica.router.ReplicaNode],
+    candidates: [NodeAdmission],
+    app_uri: str,
+    rollback_target: str,
+    now_s: u64,
+    max_cold_start_ms: u32,
+) -> AutostartPlan fails { AutostartError } {
+    if app_uri.is_empty() {
+        fail .EmptyAppUri
+    }
+    if rollback_target.is_empty() {
+        fail .EmptyRollbackTarget
+    }
+    if max_cold_start_ms == 0u32 {
+        fail .InvalidColdStartBudget
+    }
+    if ce_replica.router.select_best_replica(replicas, app_uri, now_s).is_some() {
+        fail .HealthyReplicaExists
+    }
+    let .Some(target) = pick_best_admitted_node(candidates) else {
+        fail .NoAdmittedNode
+    }
+    AutostartPlan {
+        target_node: target.node_id.clone()
+        app_uri: app_uri.clone()
+        rollback_target: rollback_target.clone()
+        max_cold_start_ms: max_cold_start_ms
+    }
+}
+
+/// Emit a `ColdStartReceipt` from an executed `AutostartPlan`.
+///
+/// Fail-closed: `recovered` is `true` iff `probe_ok` is `true` AND
+/// `cold_start_ms <= plan.max_cold_start_ms`. Otherwise the host must roll back to
+/// `plan.rollback_target`.
+pub fn emit_cold_start_receipt(
+    plan: AutostartPlan,
+    cold_start_ms: u32,
+    probe_ok: bool,
+    issued_at_s: u64,
+) -> ColdStartReceipt {
+    let ok = probe_ok && cold_start_ms <= plan.max_cold_start_ms
+    ColdStartReceipt {
+        app_uri: plan.app_uri.clone()
+        target_node: plan.target_node.clone()
+        rollback_target: plan.rollback_target.clone()
+        cold_start_ms: cold_start_ms
+        recovered: ok
+        issued_at_s: issued_at_s
+    }
+}
+
+/// Promote a verified `ColdStartReceipt` into a healthy `ReplicaNode` for routing.
+///
+/// Returns `.None` fail-closed if `receipt.recovered` is `false` or IDs are empty.
+pub fn apply_cold_start_recovery(
+    receipt: ColdStartReceipt,
+    prev_ewma_ms: u32,
+) -> Option<ce_replica.router.ReplicaNode> {
+    if !receipt.recovered || receipt.target_node.is_empty() || receipt.app_uri.is_empty() {
+        return .None
+    }
+    let ewma = ce_replica.router.update_ewma_ms(
+        prev_ewma_ms,
+        receipt.cold_start_ms,
+        ce_replica.router.DEFAULT_EWMA_ALPHA_BPS,
+    )
+    .Some(ce_replica.router.ReplicaNode {
+        node_id: receipt.target_node.clone()
+        app_uri: receipt.app_uri.clone()
+        ewma_ms: ewma
+        err_bps: 0u32
+        consecutive_fails: 0u32
+        quarantined_until_s: 0u64
+        healthy: true
+    })
+}
+
+/// Encode an `AutostartPlan` as JSON.
+pub fn encode_plan(plan: AutostartPlan) -> str {
+    std.json.encode(plan)
+}
+
+/// Decode an `AutostartPlan` from JSON.
+pub fn decode_plan(raw: str) -> AutostartPlan fails { AutostartError } {
+    std.json.decode<AutostartPlan>(raw) catch {
+        std.json.Bad { .. } => fail .MalformedJson
+    }
+}
+
+/// Encode a `ColdStartReceipt` as JSON.
+pub fn encode_receipt(receipt: ColdStartReceipt) -> str {
+    std.json.encode(receipt)
+}
+
+/// Decode a `ColdStartReceipt` from JSON.
+pub fn decode_receipt(raw: str) -> ColdStartReceipt fails { AutostartError } {
+    std.json.decode<ColdStartReceipt>(raw) catch {
+        std.json.Bad { .. } => fail .MalformedJson
+    }
+}

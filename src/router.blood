@@ -1,0 +1,277 @@
+namespace ce_replica.router
+
+/// Fixed-point basis-points denominator (`100.00% = 10_000 bps`).
+pub const BPS_SCALE: u32 = 10000
+
+/// Default EWMA smoothing factor (`30.00%` weight on the latest sample).
+pub const DEFAULT_EWMA_ALPHA_BPS: u32 = 3000
+
+/// Default consecutive-failure threshold that trips the circuit breaker.
+pub const DEFAULT_FAIL_THRESHOLD: u32 = 3
+
+/// Default base quarantine duration in seconds after tripping the circuit breaker.
+pub const DEFAULT_QUARANTINE_WINDOW_S: u64 = 30
+
+/// Upper bound on exponential backoff quarantine duration in seconds (5 minutes).
+pub const MAX_QUARANTINE_WINDOW_S: u64 = 300
+
+/// Latency scaling multiplier used in `composite_score` to preserve sub-millisecond precision.
+pub const LATENCY_SCORE_SCALE: u64 = 10
+
+/// Additional composite penalty per consecutive failure prior to circuit-breaker trip.
+pub const CONSECUTIVE_FAIL_PENALTY: u64 = 250
+
+/// State of a single replica hosting a `ce://` application on a fleet node.
+@derive(Eq, std.Json)
+pub struct ReplicaNode {
+    pub node_id: str
+    pub app_uri: str
+    pub ewma_ms: u32
+    pub err_bps: u32
+    pub consecutive_fails: u32
+    pub quarantined_until_s: u64
+    pub healthy: bool
+}
+
+priv fn clamp_bps(v: u32) -> u32 {
+    if v > BPS_SCALE { BPS_SCALE } else { v }
+}
+
+priv fn ewma_blend(prev: u32, sample: u32, alpha_bps: u32) -> u32 {
+    let a = clamp_bps(alpha_bps).to_u64()
+    let inv = BPS_SCALE.to_u64() - a
+    let num = sample.to_u64() * a + prev.to_u64() * inv + 5000u64
+    (num / 10000u64).to_u32()
+}
+
+priv fn saturating_add_u64(a: u64, b: u64) -> u64 {
+    if b > std.u64.MAX - a {
+        std.u64.MAX
+    } else {
+        a + b
+    }
+}
+
+priv fn str_lt(a: str, b: str) -> bool {
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..min_len {
+        let ba = a.byte(i)
+        let bb = b.byte(i)
+        if ba != bb {
+            return ba < bb
+        }
+    }
+    a.len() < b.len()
+}
+
+/// Update an exponentially weighted moving average (in milliseconds) using fixed-point
+/// basis-points weight `alpha_bps` (`0..=10_000`, clamped fail-closed).
+///
+/// When `prev_ms == 0`, the first sample directly seeds the EWMA.
+pub fn update_ewma_ms(prev_ms: u32, sample_ms: u32, alpha_bps: u32) -> u32 {
+    if prev_ms == 0u32 {
+        return sample_ms
+    }
+    ewma_blend(prev_ms, sample_ms, alpha_bps)
+}
+
+/// Returns `true` iff `node` is actively quarantined at timestamp `now_s`.
+pub fn is_quarantined(node: ReplicaNode, now_s: u64) -> bool {
+    node.quarantined_until_s > now_s
+}
+
+/// Returns `true` iff a previously quarantined replica's cooldown has expired and it is
+/// eligible for a half-open health probe.
+pub fn probe_half_open(node: ReplicaNode, now_s: u64) -> bool {
+    !node.healthy && node.quarantined_until_s > 0u64 && now_s >= node.quarantined_until_s
+}
+
+/// Returns `true` iff `node` is eligible to serve live traffic for `app_uri` at `now_s`.
+///
+/// Fail-closed: rejects empty IDs/URIs, mismatched URIs, unhealthy nodes, active quarantines,
+/// and replicas at 100% error rate (`err_bps >= 10_000`).
+pub fn is_routable(node: ReplicaNode, app_uri: str, now_s: u64) -> bool {
+    if node.node_id.is_empty() || app_uri.is_empty() {
+        return false
+    }
+    if node.app_uri != app_uri {
+        return false
+    }
+    if !node.healthy {
+        return false
+    }
+    if is_quarantined(node, now_s) {
+        return false
+    }
+    node.err_bps < BPS_SCALE
+}
+
+/// Compute the deterministic composite routing score from EWMA latency, error rate (bps),
+/// and consecutive failures. Lower scores are strictly preferred.
+pub fn score_metrics(ewma_ms: u32, err_bps: u32, consecutive_fails: u32) -> u64 {
+    let err = clamp_bps(err_bps).to_u64()
+    let lat_term = ewma_ms.to_u64() * LATENCY_SCORE_SCALE
+    let fail_term = consecutive_fails.to_u64() * CONSECUTIVE_FAIL_PENALTY
+    lat_term + err + fail_term
+}
+
+/// Compute the composite EWMA latency + error-rate score for a `ReplicaNode` (lower is better).
+pub fn composite_score(node: ReplicaNode) -> u64 {
+    score_metrics(node.ewma_ms, node.err_bps, node.consecutive_fails)
+}
+
+priv fn is_better_replica(cand: ReplicaNode, best: ReplicaNode) -> bool {
+    let sc = composite_score(cand)
+    let sb = composite_score(best)
+    if sc != sb {
+        return sc < sb
+    }
+    if cand.ewma_ms != best.ewma_ms {
+        return cand.ewma_ms < best.ewma_ms
+    }
+    if cand.err_bps != best.err_bps {
+        return cand.err_bps < best.err_bps
+    }
+    str_lt(cand.node_id, best.node_id)
+}
+
+/// Record a successful request on `node`, updating EWMA latency, decaying error rate toward 0,
+/// clearing consecutive failures and quarantine, and marking the replica healthy.
+pub fn record_success(node: ReplicaNode, sample_ms: u32, alpha_bps: u32) -> ReplicaNode {
+    let next_ewma = update_ewma_ms(node.ewma_ms, sample_ms, alpha_bps)
+    let next_err = ewma_blend(clamp_bps(node.err_bps), 0u32, alpha_bps)
+    ReplicaNode {
+        node_id: node.node_id.clone()
+        app_uri: node.app_uri.clone()
+        ewma_ms: next_ewma
+        err_bps: next_err
+        consecutive_fails: 0u32
+        quarantined_until_s: 0u64
+        healthy: true
+    }
+}
+
+/// Record a failed request or unreachable/sleeping peer probe on `node`.
+///
+/// Raises EWMA error rate, increments `consecutive_fails`, and once `fail_threshold` is reached,
+/// marks `healthy = false` and quarantines the replica with capped exponential backoff.
+pub fn record_failure(
+    node: ReplicaNode,
+    now_s: u64,
+    fail_threshold: u32,
+    quarantine_window_s: u64,
+) -> ReplicaNode {
+    let next_fails = if node.consecutive_fails == std.u32.MAX {
+        std.u32.MAX
+    } else {
+        node.consecutive_fails + 1u32
+    }
+    let next_err = ewma_blend(clamp_bps(node.err_bps), BPS_SCALE, DEFAULT_EWMA_ALPHA_BPS)
+    let thresh = if fail_threshold == 0u32 { 1u32 } else { fail_threshold }
+    let base_win = if quarantine_window_s == 0u64 {
+        DEFAULT_QUARANTINE_WINDOW_S
+    } else {
+        quarantine_window_s
+    }
+
+    if next_fails >= thresh {
+        let excess = next_fails - thresh
+        let shift = if excess > 4u32 { 4u32 } else { excess }
+        let mult: u64 = 1u64 << shift.to_u64()
+        let max_win = if base_win > MAX_QUARANTINE_WINDOW_S {
+            base_win
+        } else {
+            MAX_QUARANTINE_WINDOW_S
+        }
+        let raw_win = if base_win > max_win / mult {
+            max_win
+        } else {
+            base_win * mult
+        }
+        let capped_win = if raw_win > max_win { max_win } else { raw_win }
+        let until_s = saturating_add_u64(now_s, capped_win)
+        return ReplicaNode {
+            node_id: node.node_id.clone()
+            app_uri: node.app_uri.clone()
+            ewma_ms: node.ewma_ms
+            err_bps: next_err
+            consecutive_fails: next_fails
+            quarantined_until_s: until_s
+            healthy: false
+        }
+    }
+
+    ReplicaNode {
+        node_id: node.node_id.clone()
+        app_uri: node.app_uri.clone()
+        ewma_ms: node.ewma_ms
+        err_bps: next_err
+        consecutive_fails: next_fails
+        quarantined_until_s: node.quarantined_until_s
+        healthy: node.healthy
+    }
+}
+
+/// Count currently routable (healthy, non-quarantined) replicas for `app_uri` at `now_s`.
+pub fn healthy_replica_count(replicas: [ReplicaNode], app_uri: str, now_s: u64) -> u32 {
+    let count: u32 = 0
+    for i in 0..replicas.len() {
+        if is_routable(replicas[i], app_uri, now_s) {
+            count += 1u32
+        }
+    }
+    count
+}
+
+/// Deterministically select the best non-quarantined healthy replica for `app_uri` at `now_s`,
+/// ranked by composite EWMA latency + error rate (with deterministic tie-breaking).
+///
+/// Returns `.None` fail-closed when zero healthy non-quarantined replicas exist.
+pub fn select_best_replica(
+    replicas: [ReplicaNode],
+    app_uri: str,
+    now_s: u64,
+) -> Option<ReplicaNode> {
+    let has_best = false
+    let best_idx: u64 = 0
+    for i in 0..replicas.len() {
+        if !is_routable(replicas[i], app_uri, now_s) {
+            continue
+        }
+        if !has_best || is_better_replica(replicas[i], replicas[best_idx]) {
+            best_idx = i
+            has_best = true
+        }
+    }
+    if has_best {
+        .Some(replicas[best_idx].clone())
+    } else {
+        .None
+    }
+}
+
+/// Return all currently routable replicas for `app_uri` at `now_s`, sorted best-to-worst
+/// for deterministic multi-hop failover.
+pub fn rank_replicas(replicas: [ReplicaNode], app_uri: str, now_s: u64) -> Vec<ReplicaNode> {
+    let ranked: Vec<ReplicaNode> = []
+    for i in 0..replicas.len() {
+        if is_routable(replicas[i], app_uri, now_s) {
+            ranked.push(replicas[i].clone())
+        }
+    }
+    let n = ranked.len()
+    for i in 0..n {
+        let best = i
+        for j in (i + 1)..n {
+            if is_better_replica(ranked[j], ranked[best]) {
+                best = j
+            }
+        }
+        if best != i {
+            let tmp = ranked[i].clone()
+            ranked[i] = ranked[best].clone()
+            ranked[best] = move tmp
+        }
+    }
+    ranked
+}

@@ -1,0 +1,32 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:ce.replica@1.0.0",
+  "name": "ce.replica",
+  "version": "1.0.0",
+  "package_name": "ce_replica",
+  "package_version": "0.1.0",
+  "language": "blood",
+  "runtime": "blood-0.0.23",
+  "entrypoint": "package.blood",
+  "isolation": {
+    "mode": "pure-kernel",
+    "blood_caps": [],
+    "filesystem": "none",
+    "network": "none"
+  },
+  "ffi": {
+    "symbols": ["cer_*"],
+    "exports": [
+      "cer_update_ewma_ms",
+      "cer_uptime_bps",
+      "cer_node_admitted",
+      "cer_composite_score"
+    ]
+  },
+  "modules": [
+    "ce_replica.router",
+    "ce_replica.autostart",
+    "ce_replica.telemetry",
+    "ce_replica.ffi"
+  ]
+}

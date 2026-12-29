@@ -1,0 +1,8 @@
+Package {
+    name: "ce_replica"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["cer_*"]
+    }
+}

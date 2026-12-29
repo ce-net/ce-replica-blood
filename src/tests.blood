@@ -1,0 +1,540 @@
+namespace ce_replica.tests
+
+priv fn mk_replica(
+    node_id: str,
+    app_uri: str,
+    ewma_ms: u32,
+    err_bps: u32,
+    consecutive_fails: u32,
+    quarantined_until_s: u64,
+    healthy: bool,
+) -> ce_replica.router.ReplicaNode {
+    ce_replica.router.ReplicaNode {
+        node_id: node_id.clone()
+        app_uri: app_uri.clone()
+        ewma_ms: ewma_ms
+        err_bps: err_bps
+        consecutive_fails: consecutive_fails
+        quarantined_until_s: quarantined_until_s
+        healthy: healthy
+    }
+}
+
+priv fn mk_admission(
+    node_id: str,
+    verdict_code: u8,
+    free_mem_mb: u64,
+    free_disk_gb: u64,
+    load_x100: u64,
+) -> ce_replica.autostart.NodeAdmission {
+    ce_replica.autostart.NodeAdmission {
+        node_id: node_id.clone()
+        verdict_code: verdict_code
+        free_mem_mb: free_mem_mb
+        free_disk_gb: free_disk_gb
+        load_x100: load_x100
+    }
+}
+
+// === EWMA & Circuit Breaker tests ===
+
+test "ewma cold-starts, blends smoothly, clamps alpha, and avoids u32 overflow" {
+    assert ce_replica.router.update_ewma_ms(0u32, 42u32, 3000u32) == 42u32
+    assert ce_replica.router.update_ewma_ms(100u32, 100u32, 3000u32) == 100u32
+    assert ce_replica.router.update_ewma_ms(100u32, 200u32, 3000u32) == 130u32
+    assert ce_replica.router.update_ewma_ms(100u32, 200u32, 5000u32) == 150u32
+    assert ce_replica.router.update_ewma_ms(100u32, 200u32, 0u32) == 100u32
+    assert ce_replica.router.update_ewma_ms(100u32, 200u32, 10000u32) == 200u32
+    // Over-range alpha clamps cleanly to 10_000 bps (100%)
+    assert ce_replica.router.update_ewma_ms(100u32, 250u32, 99999u32) == 250u32
+    // Overflow safety at u32.MAX
+    assert ce_replica.router.update_ewma_ms(std.u32.MAX, std.u32.MAX, 5000u32) == std.u32.MAX
+}
+
+test "circuit breaker quarantines after threshold with capped exponential backoff and recovers on success" {
+    let base = mk_replica("debian", "ce://foreman", 18u32, 0u32, 0u32, 0u64, true)
+
+    // Fail 1 & 2 (< threshold 3): still healthy, error rate rises, score penalized
+    let f1 = ce_replica.router.record_failure(base, 1000u64, 3u32, 30u64)
+    assert f1.healthy
+    assert f1.consecutive_fails == 1u32
+    assert f1.err_bps == 3000u32
+    assert f1.quarantined_until_s == 0u64
+
+    let f2 = ce_replica.router.record_failure(f1, 1005u64, 3u32, 30u64)
+    assert f2.healthy
+    assert f2.consecutive_fails == 2u32
+    assert f2.err_bps == 5100u32
+    assert f2.quarantined_until_s == 0u64
+
+    // Fail 3 (== threshold): trips breaker -> unhealthy + 30s quarantine
+    let f3 = ce_replica.router.record_failure(f2, 1010u64, 3u32, 30u64)
+    assert !f3.healthy
+    assert f3.consecutive_fails == 3u32
+    assert f3.quarantined_until_s == 1040u64
+    assert ce_replica.router.is_quarantined(f3, 1039u64)
+    assert !ce_replica.router.is_quarantined(f3, 1040u64)
+    assert !ce_replica.router.probe_half_open(f3, 1039u64)
+    assert ce_replica.router.probe_half_open(f3, 1040u64)
+
+    // Fail 4 -> 2x backoff (60s); sustained failures cap at MAX_QUARANTINE_WINDOW_S (300s)
+    let f4 = ce_replica.router.record_failure(f3, 1040u64, 3u32, 30u64)
+    assert f4.quarantined_until_s == 1100u64
+    let f5 = ce_replica.router.record_failure(f4, 1100u64, 3u32, 30u64)
+    assert f5.quarantined_until_s == 1220u64
+    let f6 = ce_replica.router.record_failure(f5, 1220u64, 3u32, 30u64)
+    assert f6.quarantined_until_s == 1460u64
+    let f7 = ce_replica.router.record_failure(f6, 1460u64, 3u32, 30u64)
+    assert f7.quarantined_until_s == 1760u64
+
+    // Half-open probe succeeds -> resets failures, clears quarantine, decays error rate
+    let ok = ce_replica.router.record_success(f7, 25u32, 3000u32)
+    assert ok.healthy
+    assert ok.consecutive_fails == 0u32
+    assert ok.quarantined_until_s == 0u64
+    assert ok.err_bps < f7.err_bps
+    assert ce_replica.router.is_routable(ok, "ce://foreman", 1760u64)
+}
+
+test "circuit breaker handles zero defaults and saturates timestamp and fail counters without overflow" {
+    let base = mk_replica("edge-1", "ce://trana", 25u32, 0u32, std.u32.MAX, 0u64, true)
+    let hit = ce_replica.router.record_failure(base, std.u64.MAX - 10u64, 0u32, 0u64)
+    assert !hit.healthy
+    assert hit.consecutive_fails == std.u32.MAX
+    assert hit.quarantined_until_s == std.u64.MAX
+}
+
+test "select_best_replica ranks by composite EWMA latency and error rate and skips quarantined peers" {
+    let fast_flaky = mk_replica("node-a", "ce://trana", 12u32, 800u32, 1u32, 0u64, true)
+    let clean_med = mk_replica("node-b", "ce://trana", 35u32, 0u32, 0u32, 0u64, true)
+    let quarantined = mk_replica("node-c", "ce://trana", 5u32, 0u32, 0u32, 2000u64, true)
+    let unhealthy = mk_replica("node-d", "ce://trana", 4u32, 0u32, 0u32, 0u64, false)
+    let wrong_app = mk_replica("node-e", "ce://market", 2u32, 0u32, 0u32, 0u64, true)
+    let total_err = mk_replica("node-f", "ce://trana", 2u32, 10000u32, 0u32, 0u64, true)
+    let empty_id = mk_replica("", "ce://trana", 1u32, 0u32, 0u32, 0u64, true)
+
+    let pool: Vec<ce_replica.router.ReplicaNode> = [
+        fast_flaky.clone(),
+        clean_med.clone(),
+        quarantined,
+        unhealthy,
+        wrong_app,
+        total_err,
+        empty_id,
+    ]
+
+    // node-b (score 350) beats node-a (score 120 + 800 + 250 = 1170)
+    let .Some(chosen) = ce_replica.router.select_best_replica(pool, "ce://trana", 1500u64) else {
+        assert false
+        return
+    }
+    assert chosen.node_id == "node-b"
+    assert ce_replica.router.healthy_replica_count(pool, "ce://trana", 1500u64) == 2u32
+
+    let ranked = ce_replica.router.rank_replicas(pool, "ce://trana", 1500u64)
+    assert ranked.len() == 2u64
+    assert ranked[0].node_id == "node-b"
+    assert ranked[1].node_id == "node-a"
+
+    // Once node-c's quarantine expires at t=2000 and it is healthy, it becomes eligible and wins
+    let .Some(after_q) = ce_replica.router.select_best_replica(pool, "ce://trana", 2000u64) else {
+        assert false
+        return
+    }
+    assert after_q.node_id == "node-c"
+}
+
+test "select_best_replica tie-breaks deterministically by node_id and fails closed on empty pool" {
+    let empty: Vec<ce_replica.router.ReplicaNode> = []
+    assert ce_replica.router.select_best_replica(empty, "ce://foreman", 100u64).is_none()
+
+    let b = mk_replica("leif-desk", "ce://foreman", 20u32, 0u32, 0u32, 0u64, true)
+    let a = mk_replica("debian", "ce://foreman", 20u32, 0u32, 0u32, 0u64, true)
+    let pool: Vec<ce_replica.router.ReplicaNode> = [b, a]
+    let .Some(best) = ce_replica.router.select_best_replica(pool, "ce://foreman", 100u64) else {
+        assert false
+        return
+    }
+    assert best.node_id == "debian"
+    assert ce_replica.router.select_best_replica(pool, "", 100u64).is_none()
+}
+
+test "multi-app isolation keeps ce://market routable when ce://foreman replicas fail" {
+    let f_bad = mk_replica("debian", "ce://foreman", 10u32, 9000u32, 3u32, 9999u64, false)
+    let m_ok = mk_replica("debian", "ce://market", 14u32, 0u32, 0u32, 0u64, true)
+    let pool: Vec<ce_replica.router.ReplicaNode> = [f_bad, m_ok]
+
+    assert ce_replica.router.select_best_replica(pool, "ce://foreman", 5000u64).is_none()
+    let .Some(market) = ce_replica.router.select_best_replica(pool, "ce://market", 5000u64) else {
+        assert false
+        return
+    }
+    assert market.node_id == "debian"
+    assert market.app_uri == "ce://market"
+}
+
+test "1000-replica deterministic O(N) selection picks global minimum healthy peer" {
+    let pool: Vec<ce_replica.router.ReplicaNode> = Vec.with_capacity(1000u64)
+    for i in 0..1000u64 {
+        let is_q = (i % 7u64) == 0u64
+        let lat = if i == 777u64 { 3u32 } else { (10u64 + (i % 200u64)).to_u32() }
+        let err = if i == 777u64 { 0u32 } else { ((i % 5u64) * 50u64).to_u32() }
+        let q_until = if is_q { 5000u64 } else { 0u64 }
+        // Index 777 is divisible by 7 (777 = 7 * 111), so mark it specifically healthy & unquarantined
+        let healthy = if i == 777u64 { true } else { !is_q }
+        let q_final = if i == 777u64 { 0u64 } else { q_until }
+        pool.push(mk_replica("node-$i", "ce://replicas", lat, err, 0u32, q_final, healthy))
+    }
+    let .Some(best) = ce_replica.router.select_best_replica(pool, "ce://replicas", 1000u64) else {
+        assert false
+        return
+    }
+    assert best.node_id == "node-777"
+    assert best.ewma_ms == 3u32
+}
+
+// === Always-Start-On-Call tests ===
+
+test "autostart admission filters Full, unknown verdicts, low RAM, low disk, and picks lowest load" {
+    let full = mk_admission("node-full", 2u8, 32768u64, 500u64, 5u64)
+    let unknown_v = mk_admission("node-badv", 9u8, 32768u64, 500u64, 1u64)
+    let low_ram = mk_admission("node-ram", 0u8, 1023u64, 200u64, 10u64)
+    let low_disk = mk_admission("node-disk", 0u8, 8192u64, 9u64, 10u64)
+    let empty_name = mk_admission("", 0u8, 8192u64, 100u64, 1u64)
+    let edge_ok = mk_admission("node-edge", 1u8, 1024u64, 10u64, 180u64)
+    let busy_ok = mk_admission("node-busy", 0u8, 16384u64, 100u64, 120u64)
+    let best_ok = mk_admission("foreman-ops-1", 0u8, 16384u64, 100u64, 45u64)
+
+    assert !ce_replica.autostart.is_node_admitted(full)
+    assert !ce_replica.autostart.is_node_admitted(unknown_v)
+    assert !ce_replica.autostart.is_node_admitted(low_ram)
+    assert !ce_replica.autostart.is_node_admitted(low_disk)
+    assert !ce_replica.autostart.is_node_admitted(empty_name)
+    assert ce_replica.autostart.is_node_admitted(edge_ok)
+    assert ce_replica.autostart.is_node_admitted(best_ok)
+
+    let nodes: Vec<ce_replica.autostart.NodeAdmission> = [
+        full,
+        unknown_v,
+        low_ram,
+        low_disk,
+        empty_name,
+        edge_ok,
+        busy_ok,
+        best_ok,
+    ]
+    let .Some(picked) = ce_replica.autostart.pick_best_admitted_node(nodes) else {
+        assert false
+        return
+    }
+    assert picked.node_id == "foreman-ops-1"
+}
+
+test "pick_best_admitted_node tie-breaks deterministically by verdict, free RAM, free disk, and node_id" {
+    let caution = mk_admission("alpha", 1u8, 32768u64, 500u64, 50u64)
+    let less_ram = mk_admission("beta", 0u8, 4096u64, 500u64, 50u64)
+    let less_disk = mk_admission("gamma", 0u8, 16384u64, 100u64, 50u64)
+    let zeta = mk_admission("zeta", 0u8, 16384u64, 200u64, 50u64)
+    let delta = mk_admission("delta", 0u8, 16384u64, 200u64, 50u64)
+
+    let nodes: Vec<ce_replica.autostart.NodeAdmission> = [caution, less_ram, less_disk, zeta, delta]
+    let .Some(picked) = ce_replica.autostart.pick_best_admitted_node(nodes) else {
+        assert false
+        return
+    }
+    assert picked.node_id == "delta"
+}
+
+test "plan_autostart rejects when healthy replica exists, inputs invalid, or no node admitted" {
+    let healthy_rep = mk_replica("debian", "ce://foreman", 15u32, 0u32, 0u32, 0u64, true)
+    let ok_node = mk_admission("foreman-ops-1", 0u8, 8192u64, 60u64, 50u64)
+    let full_node = mk_admission("macbook", 2u8, 8192u64, 60u64, 10u64)
+
+    let healthy_pool: Vec<ce_replica.router.ReplicaNode> = [healthy_rep]
+    let empty_pool: Vec<ce_replica.router.ReplicaNode> = []
+    let good_nodes: Vec<ce_replica.autostart.NodeAdmission> = [ok_node]
+    let bad_nodes: Vec<ce_replica.autostart.NodeAdmission> = [full_node]
+
+    let r_exists = try ce_replica.autostart.plan_autostart(
+        healthy_pool,
+        good_nodes,
+        "ce://foreman",
+        "snap-v1",
+        1000u64,
+        3000u32,
+    )
+    assert r_exists == .Err(.HealthyReplicaExists)
+
+    let r_empty_uri = try ce_replica.autostart.plan_autostart(
+        empty_pool,
+        good_nodes,
+        "",
+        "snap-v1",
+        1000u64,
+        3000u32,
+    )
+    assert r_empty_uri == .Err(.EmptyAppUri)
+
+    let r_empty_rb = try ce_replica.autostart.plan_autostart(
+        empty_pool,
+        good_nodes,
+        "ce://foreman",
+        "",
+        1000u64,
+        3000u32,
+    )
+    assert r_empty_rb == .Err(.EmptyRollbackTarget)
+
+    let r_zero_budget = try ce_replica.autostart.plan_autostart(
+        empty_pool,
+        good_nodes,
+        "ce://foreman",
+        "snap-v1",
+        1000u64,
+        0u32,
+    )
+    assert r_zero_budget == .Err(.InvalidColdStartBudget)
+
+    let r_no_node = try ce_replica.autostart.plan_autostart(
+        empty_pool,
+        bad_nodes,
+        "ce://foreman",
+        "snap-v1",
+        1000u64,
+        3000u32,
+    )
+    assert r_no_node == .Err(.NoAdmittedNode)
+}
+
+test "cold start receipt fails closed on probe failure or SLA budget overrun" {
+    let plan = ce_replica.autostart.AutostartPlan {
+        target_node: "foreman-ops-1"
+        app_uri: "ce://replicas"
+        rollback_target: "snap-replicas-prev"
+        max_cold_start_ms: 2000u32
+    }
+
+    let over_budget = ce_replica.autostart.emit_cold_start_receipt(plan, 2001u32, true, 5000u64)
+    assert !over_budget.recovered
+    assert ce_replica.autostart.apply_cold_start_recovery(over_budget, 20u32).is_none()
+
+    let failed_probe = ce_replica.autostart.emit_cold_start_receipt(plan, 300u32, false, 5001u64)
+    assert !failed_probe.recovered
+    assert ce_replica.autostart.apply_cold_start_recovery(failed_probe, 20u32).is_none()
+
+    let exact_ok = ce_replica.autostart.emit_cold_start_receipt(plan, 2000u32, true, 5002u64)
+    assert exact_ok.recovered
+    let plan_json = ce_replica.autostart.encode_plan(plan)
+    assert ce_replica.autostart.decode_plan(plan_json)? == plan
+    let rec_json = ce_replica.autostart.encode_receipt(exact_ok)
+    assert ce_replica.autostart.decode_receipt(rec_json)? == exact_ok
+
+    let bad_plan = try ce_replica.autostart.decode_plan("{invalid")
+    assert bad_plan == .Err(.MalformedJson)
+    let bad_rec = try ce_replica.autostart.decode_receipt("[]")
+    assert bad_rec == .Err(.MalformedJson)
+}
+
+// === Telemetry & FFI tests ===
+
+test "uptime_bps is fail-closed, floor-conservative, and overflow-safe" {
+    assert ce_replica.telemetry.uptime_bps(0u64, 0u64) == 0u32
+    assert ce_replica.telemetry.uptime_bps(50u64, 0u64) == 0u32
+    assert ce_replica.telemetry.uptime_bps(0u64, 1000u64) == 0u32
+    assert ce_replica.telemetry.uptime_bps(1000u64, 1000u64) == 10000u32
+    assert ce_replica.telemetry.uptime_bps(1500u64, 1000u64) == 10000u32
+    assert ce_replica.telemetry.uptime_bps(9999u64, 10000u64) == 9999u32
+    assert ce_replica.telemetry.uptime_bps(999u64, 1000u64) == 9990u32
+    assert ce_replica.telemetry.uptime_bps(1u64, 3u64) == 3333u32
+    // Overflow safety near u64.MAX
+    let huge_total = std.u64.MAX
+    let huge_up = std.u64.MAX - 1000u64
+    let huge_bps = ce_replica.telemetry.uptime_bps(huge_up, huge_total)
+    assert huge_bps >= 9999u32 && huge_bps <= 10000u32
+}
+
+test "telemetry records serialize and deserialize cleanly via std.Json" {
+    let dt = ce_replica.telemetry.downtime_record(
+        "ce://foreman",
+        "debian",
+        1000u64,
+        1045u64,
+        "peer_sleep_timeout",
+        true,
+    )
+    assert dt.duration_s == 45u64
+    assert ce_replica.telemetry.decode_downtime(ce_replica.telemetry.encode_downtime(dt))? == dt
+
+    // Clock skew safety (recovered_at_s < started_at_s -> duration 0)
+    let skewed = ce_replica.telemetry.downtime_record(
+        "ce://foreman",
+        "debian",
+        2000u64,
+        1990u64,
+        "clock_step",
+        false,
+    )
+    assert skewed.duration_s == 0u64
+
+    let bm = ce_replica.telemetry.BenchmarkRecord {
+        app_uri: "ce://replicas"
+        node_id: "foreman-ops-1"
+        samples: 250u32
+        ewma_ms: 14u32
+        p50_ms: 12u32
+        p95_ms: 21u32
+        p99_ms: 29u32
+        err_bps: 0u32
+        measured_at_s: 1735430000u64
+    }
+    assert ce_replica.telemetry.decode_benchmark(ce_replica.telemetry.encode_benchmark(bm))? == bm
+
+    let ar = ce_replica.telemetry.AutostartRecord {
+        app_uri: "ce://replicas"
+        target_node: "foreman-ops-1"
+        rollback_target: "snap-replicas-r1"
+        trigger_reason: "zero_healthy_replicas"
+        cold_start_ms: 380u32
+        recovered: true
+        issued_at_s: 1735430100u64
+    }
+    assert ce_replica.telemetry.decode_autostart(ce_replica.telemetry.encode_autostart(ar))? == ar
+
+    assert (try ce_replica.telemetry.decode_downtime("bad")) == .Err(.MalformedJson)
+    assert (try ce_replica.telemetry.decode_benchmark("bad")) == .Err(.MalformedJson)
+    assert (try ce_replica.telemetry.decode_autostart("bad")) == .Err(.MalformedJson)
+}
+
+test "ffi exports match pure Blood core outputs across normal and boundary cases" {
+    assert ce_replica.ffi.cer_update_ewma_ms(0u32, 33u32, 3000u32) == 33u32
+    assert ce_replica.ffi.cer_update_ewma_ms(100u32, 200u32, 3000u32) == 130u32
+    assert ce_replica.ffi.cer_update_ewma_ms(100u32, 200u32, 50000u32) == 200u32
+
+    assert ce_replica.ffi.cer_uptime_bps(0u64, 0u64) == 0u32
+    assert ce_replica.ffi.cer_uptime_bps(9995u64, 10000u64) == 9995u32
+    assert ce_replica.ffi.cer_uptime_bps(200u64, 100u64) == 10000u32
+
+    assert ce_replica.ffi.cer_node_admitted(0u8, 4096u64, 50u64) == 1u8
+    assert ce_replica.ffi.cer_node_admitted(1u8, 1024u64, 10u64) == 1u8
+    assert ce_replica.ffi.cer_node_admitted(2u8, 16384u64, 500u64) == 0u8
+    assert ce_replica.ffi.cer_node_admitted(0u8, 1023u64, 500u64) == 0u8
+    assert ce_replica.ffi.cer_node_admitted(0u8, 4096u64, 9u64) == 0u8
+
+    assert ce_replica.ffi.cer_composite_score(10u32, 0u32, 0u32) == 100u64
+    assert ce_replica.ffi.cer_composite_score(10u32, 500u32, 2u32) == 1100u64
+}
+
+// === End-to-End Chaos Stop-and-Auto-Recover Drill ===
+
+test "chaos stop-and-auto-recover drill: all replicas quarantine, autostart picks best admitted node, cold start restores routing" {
+    let app = "ce://foreman"
+    let t0: u64 = 1735434000
+
+    // 1. Initial 3-replica mesh across debian (fastest), foreman-ops-1, leif-desk
+    let r_debian = mk_replica("debian", app, 11u32, 0u32, 0u32, 0u64, true)
+    let r_ops = mk_replica("foreman-ops-1", app, 19u32, 0u32, 0u32, 0u64, true)
+    let r_desk = mk_replica("leif-desk", app, 28u32, 0u32, 0u32, 0u64, true)
+    let pool: Vec<ce_replica.router.ReplicaNode> = [r_debian, r_ops, r_desk]
+
+    let .Some(initial_best) = ce_replica.router.select_best_replica(pool, app, t0) else {
+        assert false
+        return
+    }
+    assert initial_best.node_id == "debian"
+    assert ce_replica.router.healthy_replica_count(pool, app, t0) == 3u32
+
+    // 2. Chaos Wave 1: debian suffers 3 consecutive failures -> quarantined -> seamless failover to foreman-ops-1
+    let d1 = ce_replica.router.record_failure(pool[0], t0 + 1u64, 3u32, 60u64)
+    let d2 = ce_replica.router.record_failure(d1, t0 + 2u64, 3u32, 60u64)
+    let d3 = ce_replica.router.record_failure(d2, t0 + 3u64, 3u32, 60u64)
+    pool[0] = move d3
+    assert !pool[0].healthy
+    assert ce_replica.router.is_quarantined(pool[0], t0 + 3u64)
+
+    let .Some(failover_1) = ce_replica.router.select_best_replica(pool, app, t0 + 3u64) else {
+        assert false
+        return
+    }
+    assert failover_1.node_id == "foreman-ops-1"
+
+    // 3. Chaos Wave 2: remaining replicas (foreman-ops-1 & leif-desk) fail to threshold -> total outage
+    let o1 = ce_replica.router.record_failure(pool[1], t0 + 4u64, 2u32, 60u64)
+    let o2 = ce_replica.router.record_failure(o1, t0 + 5u64, 2u32, 60u64)
+    pool[1] = move o2
+
+    let l1 = ce_replica.router.record_failure(pool[2], t0 + 6u64, 2u32, 60u64)
+    let l2 = ce_replica.router.record_failure(l1, t0 + 7u64, 2u32, 60u64)
+    pool[2] = move l2
+
+    let outage_t = t0 + 8u64
+    assert ce_replica.router.healthy_replica_count(pool, app, outage_t) == 0u32
+    assert ce_replica.router.select_best_replica(pool, app, outage_t).is_none()
+
+    // 4. Always-Start-On-Call: evaluate candidate admission pool (skipping Full, low-RAM, low-disk)
+    let candidates: Vec<ce_replica.autostart.NodeAdmission> = [
+        mk_admission("macbook", 2u8, 16384u64, 250u64, 15u64),
+        mk_admission("tiny-edge", 0u8, 512u64, 80u64, 5u64),
+        mk_admission("tight-disk", 0u8, 8192u64, 7u64, 10u64),
+        mk_admission("debian", 1u8, 4096u64, 42u64, 210u64),
+        mk_admission("foreman-ops-1", 0u8, 24576u64, 180u64, 38u64),
+        mk_admission("leif-desk", 0u8, 8192u64, 95u64, 92u64),
+    ]
+
+    let plan = ce_replica.autostart.plan_autostart(
+        pool,
+        candidates,
+        app,
+        "snap-foreman-20261229-r0",
+        outage_t,
+        3000u32,
+    )?
+    assert plan.target_node == "foreman-ops-1"
+    assert plan.app_uri == app
+    assert plan.rollback_target == "snap-foreman-20261229-r0"
+    assert plan.max_cold_start_ms == 3000u32
+
+    // 5. Execute cold start within SLA (420 ms <= 3000 ms), emit verifiable JSON receipt
+    let recover_t = outage_t + 1u64
+    let receipt = ce_replica.autostart.emit_cold_start_receipt(plan, 420u32, true, recover_t)
+    assert receipt.recovered
+    assert receipt.cold_start_ms == 420u32
+    let receipt_json = ce_replica.autostart.encode_receipt(receipt)
+    assert ce_replica.autostart.decode_receipt(receipt_json)? == receipt
+
+    // 6. Promote recovered replica back into router pool -> live routing immediately restored!
+    let .Some(restored) = ce_replica.autostart.apply_cold_start_recovery(receipt, 0u32) else {
+        assert false
+        return
+    }
+    pool[1] = move restored
+
+    let .Some(post_recover) = ce_replica.router.select_best_replica(pool, app, recover_t) else {
+        assert false
+        return
+    }
+    assert post_recover.node_id == "foreman-ops-1"
+    assert post_recover.healthy
+    assert post_recover.consecutive_fails == 0u32
+    assert post_recover.quarantined_until_s == 0u64
+    assert ce_replica.router.healthy_replica_count(pool, app, recover_t) == 1u32
+
+    // 7. Subsequent warm traffic converges EWMA back down cleanly and telemetry logs the drill
+    let warmed = ce_replica.router.record_success(pool[1], 18u32, 3000u32)
+    assert warmed.ewma_ms < 420u32
+    pool[1] = move warmed
+
+    let dt = ce_replica.telemetry.downtime_record(
+        app,
+        "foreman-ops-1",
+        outage_t,
+        recover_t,
+        "all_replicas_quarantined",
+        true,
+    )
+    let ar = ce_replica.telemetry.autostart_record_from_receipt(receipt, "zero_healthy_replicas")
+    assert dt.duration_s == 1u64
+    assert dt.auto_recovered
+    assert ar.recovered
+    assert ar.target_node == "foreman-ops-1"
+    assert ce_replica.telemetry.uptime_bps(9999u64, 10000u64) == 9999u32
+}
